@@ -1011,6 +1011,94 @@ python tools/cleanup.py --target artifacts/smoke_phase2 --yes
 - GitHub: [@Allen-so](https://github.com/Allen-so)
 - LinkedIn: [Allen Su](https://linkedin.com/in/allen-su)
 
+## 最終檢查清單 (FINAL CHECKLIST)
+
+### 項目狀態驗證
+✅ **所有測試通過**: 8/8 回歸測試全部通過
+✅ **根目錄乾淨**: 只保留必要的用戶面向文件
+✅ **Git 衛生良好**: 所有生成文件正確忽略
+✅ **Phase 4 API 正確**: 空請求返回 HTTP 400 (非 500)
+✅ **單一權威源**: 所有核心邏輯在 `src/` 目錄中
+✅ **Thin Wrapper 模式**: 根目錄只有最小入口腳本
+✅ **QA 腳本集中**: 所有測試腳本在 `tools/qa/` 目錄中
+
+### 快速使用指南
+```powershell
+# 1. 安裝依賴
+pip install -r requirements.txt
+
+# 2. 運行完整回歸測試
+powershell -ExecutionPolicy Bypass -File run_regression.ps1
+
+# 3. 運行 Phase 2 (特徵工程)
+python run_phase2.py
+
+# 4. 運行 Phase 3 (模型訓練)
+python run_phase3.py --model rf --data raw
+
+# 5. 運行 Phase 4 (API 部署)
+python run_phase4.py
+# 在另一個終端中測試 API
+python -m tools.qa.check_phase4_api
+```
+
+### 項目結構 (深度 2)
+```
+fraud_detection/
+├── .gitignore
+├── 01_data_generation.ipynb
+├── 02_feature_engineering.ipynb
+├── generate_data.py
+├── README.md
+├── requirements-optional.txt
+├── requirements.txt
+├── run_phase2.py
+├── run_phase3.py
+├── run_phase4.py
+├── run_regression.ps1
+├── artifacts/           # Git 忽略
+├── data/
+│   ├── processed/      # Git 忽略
+│   └── raw/
+│       └── fraud_data.csv
+├── docs/
+│   └── phase2/
+├── notebook_outputs/   # Git 忽略
+├── src/
+│   ├── data/
+│   ├── deployment/
+│   ├── evaluation/
+│   ├── features/
+│   ├── models/
+│   ├── pipelines/
+│   └── visualization/
+└── tools/
+    ├── cleanup.py
+    ├── prune_artifacts.py
+    ├── run_notebook.py
+    └── qa/
+        ├── check_datasets.py
+        ├── check_phase3_artifacts.py
+        ├── check_phase4_api.py
+        ├── check_phase4_artifacts.py
+        ├── check_syntax.py
+        ├── smoke_phase2.py
+        ├── smoke_phase3.py
+        ├── smoke_phase4.py
+        └── verify_data.py
+```
+
+### Git 狀態驗證
+```bash
+# 應該顯示只有 artifacts/ 是未追蹤的
+git status
+# On branch master
+# Untracked files:
+#   (use "git add <file>..." to include in what will be committed)
+#         artifacts/
+# nothing added to commit but untracked files present (use "git add" to track)
+```
+
 ## 致謝
 
 - Kaggle 社區提供的數據集和解決方案

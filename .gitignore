@@ -22,6 +22,7 @@ wheels/
 MANIFEST
 
 # Virtual Environment
+.venv/
 venv/
 env/
 ENV/
@@ -37,8 +38,12 @@ ENV/
 # Jupyter Notebook
 .ipynb_checkpoints
 
-# Data files (large files)
-*.csv
+# Project directories (Phase 2/3 工程收斂要求)
+artifacts/           # Phase 2 測試產物 + Phase 3 模型 artifacts
+notebook_outputs/
+
+# Data files (large files) - Phase 2 正式輸出
+data/processed/
 *.h5
 *.pkl
 *.pickle
@@ -54,3 +59,8 @@ ENV/
 # OS
 .DS_Store
 Thumbs.db
+
+# Phase 2 工程收斂 - 額外清理目標
+**/__pycache__/
+**/*.pyc
+**/.ipynb_checkpoints/

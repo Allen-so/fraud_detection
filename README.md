@@ -19,23 +19,30 @@
 ```
 fraud_detection/
 ├── README.md                    # 項目文檔
-├── 01_data_generation_fixed_final.ipynb  # 數據生成與探索
+├── 01_data_generation.ipynb     # 數據生成與探索
+├── 02_feature_engineering.ipynb # 特徵工程筆記本
 ├── generate_data.py             # 數據生成腳本
 ├── run_phase2.py                # Phase 2 特徵工程主入口 (thin wrapper)
-├── smoke_phase2.py              # Phase 2 冒煙測試 (thin wrapper)
-├── run_phase3.py                # Phase 3 模型訓練主入口 (最終版)
-├── smoke_phase3.py              # Phase 3 冒煙測試 (thin wrapper)
-├── check_datasets.py            # 數據集檢查腳本 (支持 chunksize 讀取)
-├── check_phase3_artifacts.py    # Phase 3 artifacts 驗收檢查工具
-├── verify_data.py               # 數據驗證腳本
-├── test_fix.py                  # 測試腳本
+├── run_phase3.py                # Phase 3 模型訓練主入口 (thin wrapper)
+├── run_phase4.py                # Phase 4 API 部署主入口 (thin wrapper)
+├── run_regression.ps1           # 一鍵回歸測試腳本
 ├── requirements.txt             # Phase 2-4 最小依賴包列表
 ├── requirements-optional.txt    # 可選依賴包列表
 ├── .gitignore                   # Git 忽略規則
 ├── tools/                       # 開發工具
-│   ├── cleanup.py               # 安全清理工具 (Phase 2 工程收斂)
-│   ├── import_check.py          # 導入檢查工具
-│   └── convergence_check.py     # 工程收斂檢查工具
+│   ├── cleanup.py               # 安全清理工具
+│   ├── prune_artifacts.py       # artifacts 清理工具
+│   ├── run_notebook.py          # Notebook 運行工具
+│   └── qa/                      # QA 測試腳本
+│       ├── check_datasets.py            # 數據集檢查
+│       ├── check_phase3_artifacts.py    # Phase 3 artifacts 檢查
+│       ├── check_phase4_api.py          # Phase 4 API 測試
+│       ├── check_phase4_artifacts.py    # Phase 4 artifacts 檢查
+│       ├── check_syntax.py              # 語法檢查
+│       ├── smoke_phase2.py              # Phase 2 冒煙測試
+│       ├── smoke_phase3.py              # Phase 3 冒煙測試
+│       ├── smoke_phase4.py              # Phase 4 冒煙測試
+│       └── verify_data.py               # 數據驗證
 ├── data/                        # 數據文件
 │   ├── raw/                     # 原始數據 (僅 fraud_data.csv 被 Git 跟踪)
 │   └── processed/               # 處理後數據 (Git 忽略 *.csv)
@@ -110,13 +117,13 @@ Phase 2 已完成嚴格的工程收斂，遵循以下原則：
 pip install -r requirements.txt
 
 # 2. 運行冒煙測試（快速驗證）
-python smoke_phase2.py
+python -m tools.qa.smoke_phase2
 
 # 3. 運行完整 Phase 2
 python run_phase2.py
 
 # 4. 檢查生成的數據集
-python check_datasets.py
+python -m tools.qa.check_datasets
 ```
 
 ### 命令行選項
@@ -240,13 +247,13 @@ if validation['passed']:
 ### 運行驗收測試
 ```bash
 # 1. 運行冒煙測試（基本功能驗證）
-python smoke_phase2.py
+python -m tools.qa.smoke_phase2
 
 # 2. 運行完整 Phase 2（正式模式）
 python run_phase2.py --smoke --sample-size 2000
 
 # 3. 檢查生成的數據集
-python check_datasets.py
+python -m tools.qa.check_datasets
 
 # 4. 驗證工程收斂
 echo "=== 工程收斂驗證 ==="
@@ -281,15 +288,15 @@ pip install -r requirements-min.txt
 python run_phase2.py
 
 # 運行冒煙測試 (測試產物保存到 artifacts/ 目錄)
-python smoke_phase2.py
+python -m tools.qa.smoke_phase2
 
 # 檢查數據集 (自動掃描 data/processed/*.csv)
-python check_datasets.py
+python -m tools.qa.check_datasets
 ```
 
 ### 在 Jupyter Notebook 中運行
 ```bash
-jupyter notebook 01_data_generation_fixed_final.ipynb
+jupyter notebook 01_data_generation.ipynb
 ```
 
 ## Phase 3 驗收檢查清單
@@ -298,16 +305,16 @@ jupyter notebook 01_data_generation_fixed_final.ipynb
 
 ```bash
 # 1. 檢查語法
-python check_syntax.py
+python -m tools.qa.check_syntax
 
 # 2. 運行冒煙測試
-python smoke_phase3.py
+python -m tools.qa.smoke_phase3
 
 # 3. 運行完整 Phase 3 測試
 python run_phase3.py --model rf --data-mode raw --sample-n 2000 --test-size 0.2 --seed 42
 
 # 4. 檢查生成的 artifacts
-python check_phase3_artifacts.py
+python -m tools.qa.check_phase3_artifacts
 ```
 
 **注意**: 這些測試必須全部通過才能確認 Phase 3 功能正常。
@@ -395,13 +402,13 @@ Phase 2 輸出數據 (features.csv 或 raw 數據)
 pip install -r requirements-min.txt
 
 # 2. 運行冒煙測試（快速驗證）
-python smoke_phase3.py
+python -m tools.qa.smoke_phase3
 
 # 3. 運行完整 Phase 3（使用 RandomForest 模型）
 python run_phase3.py --model rf --data raw --sample_n 5000
 
 # 4. 檢查生成的 artifacts
-python check_phase3_artifacts.py
+python -m tools.qa.check_phase3_artifacts
 ```
 
 #### PowerShell 命令（Windows 用戶）
@@ -410,24 +417,24 @@ python check_phase3_artifacts.py
 pip install -r requirements-min.txt
 
 # 2. 運行冒煙測試
-python smoke_phase3.py
+python -m tools.qa.smoke_phase3
 
 # 3. 運行完整 Phase 3（使用 RandomForest 模型）
 python run_phase3.py --model rf --data raw --sample_n 5000
 
 # 4. 檢查生成的 artifacts
-python check_phase3_artifacts.py
+python -m tools.qa.check_phase3_artifacts
 
 # 5. 完整回歸測試（驗證 Phase 3 穩定性）
 python -m compileall src
-python check_syntax.py
-python smoke_phase3.py
+python -m tools.qa.check_syntax
+python -m tools.qa.smoke_phase3
 python run_phase3.py --model rf --data raw --sample-n 2000 --test-size 0.2 --seed 42
-python check_phase3_artifacts.py
+python -m tools.qa.check_phase3_artifacts
 
 # 6. 查看最新 artifacts 的指標
 $latestRun = Get-ChildItem artifacts/phase3 -Directory | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-python check_phase3_artifacts.py --run-dir $latestRun.FullName
+python -m tools.qa.check_phase3_artifacts --run-dir $latestRun.FullName
 
 # 7. 查看 metrics.json 內容
 $latestRun = Get-ChildItem artifacts/phase3 -Directory | Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -571,13 +578,13 @@ Phase 3 artifacts (artifacts/phase3/run_*/)
 pip install -r requirements-min.txt -r requirements-phase4.txt
 
 # 2. 運行冒煙測試（快速驗證）
-python smoke_phase4.py
+python -m tools.qa.smoke_phase4
 
 # 3. 啟動 API 服務器
 python run_phase4.py
 
 # 4. 在另一個終端中運行驗收測試
-python check_phase4_api.py
+python -m tools.qa.check_phase4_api
 
 # 5. 訪問 API 文檔
 # 瀏覽器打開: http://localhost:8000/docs
@@ -589,14 +596,14 @@ python check_phase4_api.py
 pip install -r requirements-min.txt -r requirements-phase4.txt
 
 # 2. 運行冒煙測試
-python smoke_phase4.py
+python -m tools.qa.smoke_phase4
 
 # 3. 啟動 API 服務器（後台運行）
 Start-Process python -ArgumentList "run_phase4.py" -NoNewWindow
 
 # 4. 等待服務器啟動，然後運行驗收測試
 Start-Sleep -Seconds 5
-python check_phase4_api.py
+python -m tools.qa.check_phase4_api
 
 # 5. 停止服務器（如果需要）
 # 按 Ctrl+C 在服務器終端中停止
@@ -802,23 +809,23 @@ print(f"預測概率: {proba[0]:.4f}, 標籤: {labels[0]}")
 
 ```bash
 # 1. 檢查語法
-python check_syntax.py
+python -m tools.qa.check_syntax
 
 # 2. 運行冒煙測試（進程內測試）
-python smoke_phase4.py
+python -m tools.qa.smoke_phase4
 
 # 3. 啟動 API 服務器（在一個終端中）
 python run_phase4.py
 
 # 4. 在另一個終端中運行驗收測試
-python check_phase4_api.py
+python -m tools.qa.check_phase4_api
 
 # 5. 檢查可解釋性 artifacts
-python check_phase4_artifacts.py
+python -m tools.qa.check_phase4_artifacts
 
 # 6. 可選：測試特定模型目錄
 python run_phase4.py --run-dir artifacts/phase3/run_20260203_195510
-python check_phase4_api.py --url http://localhost:8000
+python -m tools.qa.check_phase4_api --url http://localhost:8000
 ```
 
 **注意**: 這些測試必須全部通過才能確認 Phase 4 功能正常。
@@ -831,18 +838,18 @@ python check_phase4_api.py --url http://localhost:8000
 # 一鍵回歸測試（所有 Phase 4 功能）
 echo "=== Phase 4 回歸測試開始 ==="
 echo "1. 檢查語法..."
-python check_syntax.py
+python -m tools.qa.check_syntax
 echo "2. 運行冒煙測試..."
-python smoke_phase4.py
+python -m tools.qa.smoke_phase4
 echo "3. 啟動 API 服務器..."
 python run_phase4.py &
 SERVER_PID=$!
 echo "API 服務器 PID: $SERVER_PID"
 sleep 5
 echo "4. 運行 API 驗收測試..."
-python check_phase4_api.py
+python -m tools.qa.check_phase4_api
 echo "5. 檢查可解釋性 artifacts..."
-python check_phase4_artifacts.py
+python -m tools.qa.check_phase4_artifacts
 echo "6. 停止 API 服務器..."
 kill $SERVER_PID
 echo "=== Phase 4 回歸測試完成 ==="
@@ -853,16 +860,16 @@ echo "=== Phase 4 回歸測試完成 ==="
 # PowerShell 一鍵回歸測試
 Write-Host "=== Phase 4 回歸測試開始 ===" -ForegroundColor Green
 Write-Host "1. 檢查語法..." -ForegroundColor Yellow
-python check_syntax.py
+python -m tools.qa.check_syntax
 Write-Host "2. 運行冒煙測試..." -ForegroundColor Yellow
-python smoke_phase4.py
+python -m tools.qa.smoke_phase4
 Write-Host "3. 啟動 API 服務器..." -ForegroundColor Yellow
 $job = Start-Job -ScriptBlock { python run_phase4.py }
 Start-Sleep -Seconds 5
 Write-Host "4. 運行 API 驗收測試..." -ForegroundColor Yellow
-python check_phase4_api.py
+python -m tools.qa.check_phase4_api
 Write-Host "5. 檢查可解釋性 artifacts..." -ForegroundColor Yellow
-python check_phase4_artifacts.py
+python -m tools.qa.check_phase4_artifacts
 Write-Host "6. 停止 API 服務器..." -ForegroundColor Yellow
 Stop-Job $job
 Remove-Job $job
@@ -897,13 +904,13 @@ Phase 4 生成的可解釋性 artifacts 保存在 `artifacts/phase4/run_YYYYMMDD
 使用 `check_phase4_artifacts.py` 驗證可解釋性 artifacts：
 ```bash
 # 檢查最新的 Phase 4 artifacts
-python check_phase4_artifacts.py
+python -m tools.qa.check_phase4_artifacts
 
 # 檢查指定目錄
-python check_phase4_artifacts.py --run-dir artifacts/phase4/run_20260204_002355
+python -m tools.qa.check_phase4_artifacts --run-dir artifacts/phase4/run_20260204_002355
 
 # 檢查與 Phase 3 的一致性
-python check_phase4_artifacts.py --phase3-run-dir artifacts/phase3/run_20260203_225608
+python -m tools.qa.check_phase4_artifacts --phase3-run-dir artifacts/phase3/run_20260203_225608
 ```
 
 #### PowerShell 示例
@@ -918,7 +925,7 @@ Invoke-RestMethod -Uri "http://localhost:8000/explain/feature_importance?top_n=5
 Invoke-RestMethod -Uri "http://localhost:8000/explain/artifact" -Method Get | ConvertTo-Json -Depth 4
 
 # 檢查 artifacts
-python check_phase4_artifacts.py --verbose
+python -m tools.qa.check_phase4_artifacts --verbose
 ```
 
 ### Phase 4 項目結構更新

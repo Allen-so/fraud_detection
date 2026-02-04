@@ -39,7 +39,7 @@ ENV/
 .ipynb_checkpoints
 
 # Project directories (Phase 2/3 工程收斂要求)
-artifacts/           # Phase 2 測試產物 + Phase 3 模型 artifacts
+artifacts/
 notebook_outputs/
 
 # Data files (large files) - Phase 2 正式輸出

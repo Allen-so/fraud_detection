@@ -1,8 +1,3 @@
-"""
-src.pipelines package
+"""Pipelines package (Phase 2/3/4). Keep lightweight to avoid circular imports."""
 
-Important:
-- Keep __init__ lightweight to avoid circular imports.
-- Do NOT import phase3_train_pipeline at import time.
-"""
 __all__ = []

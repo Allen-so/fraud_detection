@@ -1,129 +1,93 @@
 #!/usr/bin/env python3
-"""
-Phase 2 特徵工程流程 - 主入口點
-
-此腳本是 Phase 2 pipeline 的 thin wrapper，提供命令行界面。
-核心邏輯在 src/pipelines/phase2_pipeline.py 中實現。
-"""
+from __future__ import annotations
 
 import argparse
+import json
 import sys
-import os
+from pathlib import Path
+from typing import Any, Dict, Tuple
 
-def main():
-    """主函數 - 解析參數並調用 Phase 2 pipeline"""
-    
-    parser = argparse.ArgumentParser(
-        description='執行 Phase 2 特徵工程流程',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-示例:
-  # 正式模式（生成 data/processed/ 下的完整輸出）
-  python run_phase2.py
-  
-  # 使用自定義原始數據路徑
-  python run_phase2.py --raw-path data/raw/my_data.csv
-  
-  # Smoke 測試模式（快速測試，輸出到 artifacts/smoke_phase2/）
-  python run_phase2.py --smoke
-  
-  # 自定義輸出目錄
-  python run_phase2.py --output-dir output/custom/
-  
-  # 設置隨機種子
-  python run_phase2.py --seed 123
-        """
-    )
-    
-    parser.add_argument(
-        '--raw-path',
-        default='data/raw/fraud_data.csv',
-        help='原始數據文件路徑（默認: data/raw/fraud_data.csv）'
-    )
-    
-    parser.add_argument(
-        '--output-dir',
-        default='data/processed',
-        help='輸出目錄路徑（默認: data/processed）'
-    )
-    
-    parser.add_argument(
-        '--smoke',
-        action='store_true',
-        help='啟用 smoke 測試模式（使用小樣本，優化性能）'
-    )
-    
-    parser.add_argument(
-        '--seed',
-        type=int,
-        default=42,
-        help='隨機種子（默認: 42）'
-    )
-    
-    parser.add_argument(
-        '--sample-size',
-        type=int,
-        default=2000,
-        help='smoke 模式下的樣本大小（默認: 2000）'
-    )
-    
-    args = parser.parse_args()
-    
-    # 導入核心 pipeline 模塊
+
+def _normalize_result(r: Any) -> Tuple[bool, Dict[str, str], str]:
+    # Returns: (ok, output_files, message)
+    if r is None:
+        return True, {}, ""
+
+    if isinstance(r, bool):
+        return r, {}, ""
+
+    if isinstance(r, dict):
+        ok = bool(r.get("success", r.get("ok", True)))
+        msg = str(r.get("error") or r.get("message") or "")
+
+        files = r.get("output_files") or r.get("files") or r.get("outputs") or {}
+        if isinstance(files, dict):
+            files = {str(k): str(v) for k, v in files.items()}
+        else:
+            files = {}
+
+        if not files and isinstance(r.get("paths"), list):
+            files = {Path(p).name: str(p) for p in r["paths"]}
+
+        return ok, files, msg
+
+    return True, {}, ""
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="Phase 2: feature engineering runner")
+    p.add_argument("--raw-path", default="data/raw/fraud_data.csv")
+    p.add_argument("--output-dir", default="data/processed")
+    p.add_argument("--smoke", action="store_true")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--sample-size", type=int, default=2000)
+    p.add_argument("--json", action="store_true", help="print machine-readable output")
+    args = p.parse_args()
+
+    raw = Path(args.raw_path)
+    if not raw.exists():
+        print(f"ERROR: raw file not found: {raw.as_posix()}", file=sys.stderr)
+        return 1
+
     try:
         from src.pipelines.phase2_pipeline import run_phase2
-    except ImportError as e:
-        print(f"❌ 無法導入 Phase 2 pipeline 模塊: {e}")
-        print("請確保 src/pipelines/phase2_pipeline.py 存在")
-        sys.exit(1)
-    
-    # 執行 Phase 2 pipeline
-    print("=" * 60)
-    print("Phase 2 特徵工程流程 - 主入口點")
-    print("=" * 60)
-    
-    print(f"\n配置:")
-    print(f"  原始數據路徑: {args.raw_path}")
-    print(f"  輸出目錄: {args.output_dir}")
-    print(f"  模式: {'Smoke 測試' if args.smoke else '正式'}")
-    print(f"  隨機種子: {args.seed}")
-    
-    if args.smoke:
-        print(f"  樣本大小: {args.sample_size}")
-    
-    print("\n" + "-" * 60)
-    
-    # 檢查原始數據文件是否存在
-    if not os.path.exists(args.raw_path):
-        print(f"❌ 原始數據文件不存在: {args.raw_path}")
-        sys.exit(1)
-    
-    # 執行 pipeline
-    result = run_phase2(
-        raw_path=args.raw_path,
-        output_dir=args.output_dir,
-        smoke=args.smoke,
-        seed=args.seed,
-        sample_size=args.sample_size
-    )
-    
-    # 處理結果
-    if result['success']:
-        print(f"\n✅ Phase 2 特徵工程{' (Smoke 測試) ' if args.smoke else ' '}已完成！")
-        
-        # 顯示生成的文件摘要
-        print(f"\n生成的文件摘要:")
-        for file_type, file_path in result['output_files'].items():
-            if os.path.exists(file_path):
-                file_size = os.path.getsize(file_path)
-                print(f"  - {file_type}: {file_path} ({file_size:,} 字節)")
-        
-        sys.exit(0)
-    else:
-        print(f"\n❌ Phase 2 執行失敗")
-        if 'error' in result:
-            print(f"錯誤: {result['error']}")
-        sys.exit(1)
+    except Exception as e:
+        print(f"ERROR: cannot import run_phase2: {e}", file=sys.stderr)
+        return 1
 
-if __name__ == '__main__':
-    main()
+    r = run_phase2(
+        raw_path=str(raw),
+        output_dir=str(args.output_dir),
+        smoke=bool(args.smoke),
+        seed=int(args.seed),
+        sample_size=int(args.sample_size),
+    )
+
+    ok, files, msg = _normalize_result(r)
+
+    payload = {
+        "ok": ok,
+        "raw_path": raw.as_posix(),
+        "output_dir": str(args.output_dir),
+        "smoke": bool(args.smoke),
+        "seed": int(args.seed),
+        "sample_size": int(args.sample_size),
+        "output_files": files,
+        "message": msg,
+    }
+
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        mode = "smoke" if args.smoke else "full"
+        print(f"phase2: {mode} | raw={raw.as_posix()} | out={args.output_dir}")
+        if ok:
+            print(f"ok: {len(files)} file(s)" if files else "ok")
+        else:
+            print(f"failed: {msg or 'unknown error'}", file=sys.stderr)
+
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

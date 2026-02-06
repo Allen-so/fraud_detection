@@ -1,8 +1,20 @@
 #!/usr/bin/env python3
-from src.pipelines.phase3_train_pipeline import run_phase3, validate_phase3_output
+from __future__ import annotations
+
+import os
+from pathlib import Path
 
 
-def main():
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def main() -> int:
+    root = _repo_root()
+    os.chdir(root)
+
+    from src.pipelines.phase3_train_pipeline import run_phase3, validate_phase3_output
+
     run_dir = run_phase3(
         model_name="rf",
         data_mode="raw",
@@ -13,15 +25,17 @@ def main():
         smoke=True,
         run_id=None,
     )
-    result = validate_phase3_output(run_dir)
-    if not result["ok"]:
-        raise RuntimeError(f"Smoke failed, missing: {result['missing']}")
 
-    print("\n============================================================")
-    print("✅ Phase 3 smoke test passed")
+    result = validate_phase3_output(run_dir)
+    if not result.get("ok", False):
+        print("FAILED: Phase 3 smoke test")
+        print(f"Missing: {result.get('missing')}")
+        return 1
+
+    print("PASSED: Phase 3 smoke test")
     print(f"Run dir: {run_dir}")
-    print("============================================================\n")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -3,23 +3,21 @@ from __future__ import annotations
 import json
 import subprocess
 import tempfile
-from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Union, Dict, Any
+from typing import Any, Dict, Optional, Union
 
 import joblib
+import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, confusion_matrix, roc_auc_score, average_precision_score
 
-from src.models.config import ModelConfig
-from src.models.trainer import ModelTrainer
-from src.evaluation.metrics import ModelEvaluator
+from src.models.config import ModelConfig, check_model_availability
 from src.evaluation.threshold import ThresholdOptimizer
 
 
 def _project_root() -> Path:
-    # .../fraud_detection/src/pipelines/phase3_train_pipeline.py -> parents[2] is project root
     return Path(__file__).resolve().parents[2]
 
 
@@ -42,7 +40,6 @@ def _git_short_hash(root: Path) -> str:
 
 def _resolve_data_path(root: Path, data_mode: str) -> Path:
     mode = (data_mode or "").lower().strip()
-
     mapping = {
         "raw": root / "data" / "raw" / "fraud_data.csv",
         "cleaned": root / "data" / "processed" / "cleaned.csv",
@@ -52,17 +49,11 @@ def _resolve_data_path(root: Path, data_mode: str) -> Path:
         "adasyn": root / "data" / "processed" / "train_adasyn.csv",
     }
     if mode not in mapping:
-        raise ValueError(
-            f"Unsupported data_mode='{data_mode}'. "
-            f"Use one of: {list(mapping.keys())}"
-        )
+        raise ValueError(f"Unsupported data_mode='{data_mode}'. Use one of: {list(mapping.keys())}")
     return mapping[mode]
 
 
 def _coerce_test_size(test_size: Union[int, float]) -> Union[int, float]:
-    # allow:
-    # - float in (0,1] => ratio
-    # - int >= 1 => absolute test rows
     if isinstance(test_size, bool):
         raise ValueError("test_size cannot be bool")
     if isinstance(test_size, int):
@@ -70,67 +61,69 @@ def _coerce_test_size(test_size: Union[int, float]) -> Union[int, float]:
             raise ValueError("test_size int must be >= 1")
         return test_size
     if isinstance(test_size, float):
-        if not (0.0 < test_size < 1.0):
-            # allow user passing 2000.0 mistakenly
-            if test_size >= 1.0 and float(test_size).is_integer():
-                return int(test_size)
-            raise ValueError("test_size float must be between (0,1)")
-        return float(test_size)
+        if 0.0 < test_size < 1.0:
+            return float(test_size)
+        if test_size >= 1.0 and float(test_size).is_integer():
+            return int(test_size)
+        raise ValueError("test_size float must be in (0,1) or an integer value")
     raise TypeError("test_size must be int or float")
 
 
-def atomic_json_dump(data: Any, filepath: Union[str, Path], **kwargs) -> None:
-    """
-    Atomically write JSON data to a file.
-    
-    Writes to a temporary file first, then renames to the target file.
-    This ensures the target file is either fully written or not modified.
-    
-    Args:
-        data: JSON-serializable data
-        filepath: Target file path
-        **kwargs: Additional arguments to json.dump
-    """
+def _atomic_json_dump(data: Any, filepath: Union[str, Path]) -> None:
     path = Path(filepath)
-    # Ensure parent directory exists
     path.parent.mkdir(parents=True, exist_ok=True)
-    
-    # Create temporary file in the same directory
     with tempfile.NamedTemporaryFile(
-        mode='w',
-        encoding='utf-8',
+        mode="w",
+        encoding="utf-8",
         dir=str(path.parent),
-        prefix=f'.{path.name}.tmp.',
-        suffix='.json',
-        delete=False
+        prefix=f".{path.name}.tmp.",
+        suffix=".json",
+        delete=False,
     ) as tmp:
-        # Write JSON to temporary file
-        json.dump(data, tmp, ensure_ascii=False, indent=2, **kwargs)
+        json.dump(data, tmp, ensure_ascii=False, indent=2)
         tmp_path = tmp.name
-    
     try:
-        # Replace target file with temporary file
-        # On Windows, we need to handle potential permission issues
         import os
-        import shutil
-        # Try atomic rename first (works on Unix-like systems)
-        try:
-            os.replace(tmp_path, str(path))
-        except OSError:
-            # Fallback: copy and delete (not atomic but works on Windows)
-            shutil.copy2(tmp_path, str(path))
-            os.unlink(tmp_path)
+        os.replace(tmp_path, str(path))
     except Exception:
-        # Clean up temporary file on error
-        try:
-            os.unlink(tmp_path)
-        except Exception:
-            pass
-        raise
-    
-    # Verify the file was written correctly
-    with open(path, 'r', encoding='utf-8') as f:
-        json.load(f)
+        import shutil, os
+        shutil.copy2(tmp_path, str(path))
+        os.unlink(tmp_path)
+    json.loads(path.read_text(encoding="utf-8"))
+
+
+def _build_model(cfg: ModelConfig) -> Any:
+    mt = (cfg.model_type or "rf").lower().strip()
+    params = cfg.get_model_params()
+
+    if mt == "rf":
+        from sklearn.ensemble import RandomForestClassifier
+        return RandomForestClassifier(**params)
+
+    if mt == "lr":
+        from sklearn.linear_model import LogisticRegression
+        return LogisticRegression(**params)
+
+    if mt == "lgbm":
+        if check_model_availability("lgbm"):
+            import lightgbm as lgb  # type: ignore
+            return lgb.LGBMClassifier(**params)
+        cfg.model_type = "rf"
+        return _build_model(cfg)
+
+    if mt == "xgb":
+        if check_model_availability("xgb"):
+            try:
+                import xgboost as xgb  # type: ignore
+                return xgb.XGBClassifier(**params)
+            except ImportError:
+                cfg.model_type = "rf"
+                return _build_model(cfg)
+        cfg.model_type = "rf"
+        return _build_model(cfg)
+
+    cfg.model_type = "rf"
+    return _build_model(cfg)
 
 
 def run_phase3(
@@ -144,189 +137,170 @@ def run_phase3(
     run_id: Optional[str] = None,
 ) -> str:
     """
-    Phase 3 training pipeline.
+    Phase 3: train + evaluate + threshold optimization.
 
     Outputs (under artifacts/phase3/run_<run_id>/ by default):
-    - config.json
-    - metrics.json
-    - model.joblib
-    - threshold_report.json
+      - config.json
+      - metrics.json
+      - model.joblib
+      - threshold_report.json
 
     Returns:
-    - run_dir (string path)
+      - run_dir (string path)
     """
     root = _project_root()
     run_id = run_id or _now_run_id()
 
-    # output root
     base_out = Path(output_dir) if output_dir else (root / "artifacts" / "phase3")
     run_dir = base_out / f"run_{run_id}"
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    # Optional dependency fallback
-    requested_model = (model_name or "rf").lower().strip()
-    final_model = requested_model
-    if requested_model in {"xgb", "xgboost"}:
-        try:
-            import xgboost  # noqa: F401
-            final_model = "xgb"
-        except Exception:
-            final_model = "rf"
-    elif requested_model in {"lgbm", "lightgbm"}:
-        try:
-            import lightgbm  # noqa: F401
-            final_model = "lgbm"
-        except Exception:
-            final_model = "rf"
-    elif requested_model not in {"rf", "lr"}:
-        # unknown -> fallback
+    requested = (model_name or "rf").lower().strip()
+    final_model = requested
+    if requested in {"xgb", "xgboost"}:
+        final_model = "xgb" if check_model_availability("xgb") else "rf"
+    elif requested in {"lgbm", "lightgbm"}:
+        final_model = "lgbm" if check_model_availability("lgbm") else "rf"
+    elif requested not in {"rf", "lr"}:
         final_model = "rf"
 
-    # smoke defaults
     if smoke and sample_n is None:
         sample_n = 1000
 
-    # load data
     data_path = _resolve_data_path(root, data_mode)
     if not data_path.exists():
         raise FileNotFoundError(f"Data file not found: {data_path}")
 
     df = pd.read_csv(data_path)
-
     if "Class" not in df.columns:
         raise ValueError(f"'Class' column not found in dataset: {data_path}")
 
     if sample_n is not None:
-        if sample_n < 1:
+        if int(sample_n) < 1:
             raise ValueError("sample_n must be >= 1")
-        df = df.head(sample_n)
+        df = df.head(int(sample_n)).copy()
 
     X = df.drop(columns=["Class"])
-    y = df["Class"]
+    y = df["Class"].astype(int)
 
-    # split
     ts = _coerce_test_size(test_size)
     X_train, X_test, y_train, y_test = train_test_split(
         X, y,
         test_size=ts,
         random_state=seed,
-        stratify=y
+        stratify=y,
     )
 
-    # model config (IMPORTANT: use seed, not random_state)
-    config = ModelConfig(
+    cfg = ModelConfig(
         model_type=final_model,
-        test_size=float(ts) if isinstance(ts, float) else float(len(y_test) / len(y)),
-        output_dir=str(run_dir),
-        run_id=run_id,
         seed=seed,
+        test_size=float(ts) if isinstance(ts, float) else float(len(y_test) / max(1, len(y))),
+        output_dir=str(run_dir),
+        run_id=f"run_{run_id}",
     )
+    model = _build_model(cfg)
+    model.fit(X_train, y_train)
 
-    trainer = ModelTrainer(config)
-    # Create and train the model
-    trainer.create_model()
-    trainer.train(X_train, y_train)
-    model = trainer.model
+    # probabilities
+    if hasattr(model, "predict_proba"):
+        y_score = np.asarray(model.predict_proba(X_test))[:, 1].astype(float)
+    elif hasattr(model, "decision_function"):
+        s = np.asarray(model.decision_function(X_test), dtype=float)
+        y_score = 1.0 / (1.0 + np.exp(-np.clip(s, -50, 50)))
+    else:
+        y_score = np.asarray(model.predict(X_test), dtype=float).ravel()
+        y_score = np.clip(y_score, 0.0, 1.0)
 
-    # predict proba
-    try:
-        y_proba = model.predict_proba(X_test)[:, 1]
-    except Exception:
-        # for some models if predict_proba missing
-        y_proba = model.decision_function(X_test)
-        # normalize to [0,1] if needed
-        y_proba = (y_proba - y_proba.min()) / (y_proba.max() - y_proba.min() + 1e-12)
+    def _pack_metrics(threshold: float) -> Dict[str, Any]:
+        y_pred = (y_score >= float(threshold)).astype(int)
+        cm = confusion_matrix(y_test, y_pred, labels=[0, 1]).tolist()
+        return {
+            "threshold": float(threshold),
+            "accuracy": float(accuracy_score(y_test, y_pred)),
+            "precision": float(precision_score(y_test, y_pred, zero_division=0)),
+            "recall": float(recall_score(y_test, y_pred, zero_division=0)),
+            "f1_score": float(f1_score(y_test, y_pred, zero_division=0)),
+            "confusion_matrix": cm,
+        }
 
-    # evaluation - create a simple evaluator
-    from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score, average_precision_score, confusion_matrix
-    
-    # Calculate metrics with default threshold (0.5)
-    y_pred_default = (y_proba >= 0.5).astype(int)
-    metrics_default = {
-        'accuracy': float(accuracy_score(y_test, y_pred_default)),
-        'precision': float(precision_score(y_test, y_pred_default, zero_division=0)),
-        'recall': float(recall_score(y_test, y_pred_default, zero_division=0)),
-        'f1_score': float(f1_score(y_test, y_pred_default, zero_division=0)),
-        'confusion_matrix': confusion_matrix(y_test, y_pred_default).tolist()
-    }
+    default_block = _pack_metrics(0.5)
 
-    # threshold optimization
-    thresh_opt = ThresholdOptimizer(y_true=y_test.values, y_pred_proba=y_proba)
-    thresh_opt.analyze_thresholds()
-    best = thresh_opt.find_optimal_threshold(metric='f1_score', verbose=False)
-    report = thresh_opt.generate_threshold_report(verbose=False)
+    opt = ThresholdOptimizer(y_true=y_test.values, y_score=y_score)
+    opt.analyze_thresholds()
+    best = opt.find_optimal_threshold(metric="f1_score")
+    best_thr = float(best["threshold"])
+    best_block = _pack_metrics(best_thr)
 
-    # Calculate metrics with best F1 threshold
-    best_threshold = best['threshold']
-    y_pred_best = (y_proba >= best_threshold).astype(int)
-    metrics_best = {
-        'accuracy': float(accuracy_score(y_test, y_pred_best)),
-        'precision': float(precision_score(y_test, y_pred_best, zero_division=0)),
-        'recall': float(recall_score(y_test, y_pred_best, zero_division=0)),
-        'f1_score': float(f1_score(y_test, y_pred_best, zero_division=0)),
-        'confusion_matrix': confusion_matrix(y_test, y_pred_best).tolist()
-    }
+    roc_auc = float(roc_auc_score(y_test, y_score)) if len(np.unique(y_test)) == 2 else 0.0
+    pr_auc = float(average_precision_score(y_test, y_score))
 
-    # Combine metrics into a single structure
     metrics = {
-        'default_threshold_0.5': metrics_default,
-        'best_f1_threshold': {
-            'threshold': float(best_threshold),
-            'metrics': metrics_best
-        },
-        'roc_auc': float(roc_auc_score(y_test, y_proba)),  # Keep these at top level for compatibility
-        'pr_auc': float(average_precision_score(y_test, y_proba))
+        "roc_auc": roc_auc,
+        "pr_auc": pr_auc,
+        "default_threshold_0.5": default_block,
+        "best_f1_threshold": {"threshold": best_thr, "metrics": best_block},
+        "test_size": int(len(y_test)),
+        "positive_rate": float(np.mean(y_test.values)),
     }
 
-    # save artifacts
+    threshold_report = opt.generate_threshold_report()
+
     joblib.dump(model, run_dir / "model.joblib")
+    _atomic_json_dump(metrics, run_dir / "metrics.json")
+    _atomic_json_dump(threshold_report, run_dir / "threshold_report.json")
 
-    # Save metrics.json atomically
-    metrics_path = run_dir / "metrics.json"
-    atomic_json_dump(metrics, metrics_path)
-
-    # Save threshold_report.json atomically
-    threshold_path = run_dir / "threshold_report.json"
-    atomic_json_dump(report, threshold_path)
-
-    # Save feature columns used during training
-    feature_columns = X.columns.tolist()
-    
     cfg_out = {
         "data_mode": data_mode,
         "model_name": final_model,
+        "requested_model": requested,
         "seed": seed,
         "sample_n": sample_n,
-        "test_size": test_size,
+        "test_size_input": test_size,
+        "test_size_effective": float(len(y_test) / max(1, len(y))),
         "smoke_mode": bool(smoke),
         "run_id": f"run_{run_id}",
-        "timestamp": datetime.now().isoformat(),
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
         "git_commit_hash": _git_short_hash(root),
-        "requested_model": requested_model,
-        "feature_columns": feature_columns,
+        "feature_columns": X.columns.tolist(),
     }
-    config_path = run_dir / "config.json"
-    atomic_json_dump(cfg_out, config_path)
+    _atomic_json_dump(cfg_out, run_dir / "config.json")
 
+    print(
+        f"phase3: model={final_model} run=run_{run_id} "
+        f"roc_auc={roc_auc:.3f} pr_auc={pr_auc:.3f} "
+        f"best_thr={best_thr:.3f} f1={best_block['f1_score']:.3f}"
+    )
     return str(run_dir)
 
 
 def validate_phase3_output(run_dir: Union[str, Path]) -> Dict[str, Any]:
-    """
-    Validate required artifacts.
-
-    Returns:
-    {
-      "ok": bool,
-      "missing": [..],
-      "paths": {..}
-    }
-    """
     p = Path(run_dir)
     required = ["config.json", "metrics.json", "model.joblib", "threshold_report.json"]
     missing = [name for name in required if not (p / name).exists()]
-    return {
-        "ok": len(missing) == 0,
-        "missing": missing,
-        "paths": {name: str(p / name) for name in required},
-    }
+    return {"ok": len(missing) == 0, "missing": missing, "paths": {n: str(p / n) for n in required}}
+
+
+if __name__ == "__main__":
+    import argparse
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default="rf")
+    ap.add_argument("--data-mode", default="raw")
+    ap.add_argument("--test-size", default="0.2")
+    ap.add_argument("--sample-n", type=int)
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--output-dir")
+    ap.add_argument("--smoke", action="store_true")
+    args = ap.parse_args()
+
+    ts = float(args.test_size) if "." in str(args.test_size) else int(args.test_size)
+    run_dir = run_phase3(
+        model_name=args.model,
+        data_mode=args.data_mode,
+        test_size=ts,
+        sample_n=args.sample_n,
+        seed=args.seed,
+        output_dir=args.output_dir,
+        smoke=args.smoke,
+    )
+    print(validate_phase3_output(run_dir))

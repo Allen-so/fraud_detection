@@ -3,64 +3,59 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
 *.egg-info/
-.installed.cfg
-*.egg
-MANIFEST
+build/
+dist/
+.eggs/
+wheels/
 
-# Virtual Environment
+# Environments
 .venv/
 venv/
 env/
 ENV/
 .env
+.env.*
 
-# IDE
+# Notebooks
+.ipynb_checkpoints/
+
+# IDE / Editor
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
 
-# Jupyter Notebook
-.ipynb_checkpoints
+# OS
+.DS_Store
+Thumbs.db
 
-# Project directories (Phase 2/3 工程收斂要求)
+# Test / Type / Lint caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Project outputs
 artifacts/
 notebook_outputs/
-
-# Data files (large files) - Phase 2 正式輸出
 data/processed/
+
+# Binary data / models (safety net)
 *.h5
 *.pkl
 *.pickle
 *.npy
 *.npz
 
-# Exceptions (we want to keep our generated data in version control for reproducibility)
+# Keep raw dataset
 !data/raw/fraud_data.csv
 
-# Logs
-*.log
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Phase 2 工程收斂 - 額外清理目標
-**/__pycache__/
-**/*.pyc
-**/.ipynb_checkpoints/
+# Reports / verification outputs
+REPORT.html
+REPORT_assets/
+_verify_artifacts/
+_verify_output/
+data/raw/*.predictions.csv

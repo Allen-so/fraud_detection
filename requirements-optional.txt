@@ -1,31 +1,19 @@
-# 信用卡欺詐檢測項目 - 可選依賴
-# 這些依賴是可選的，未安裝時項目會自動回退到基本功能
+lightgbm>=4.0.0
+xgboost>=2.0.0
 
-# Phase 3 模型訓練 - 可選梯度提升樹
-lightgbm>=4.0.0  # LightGBM 梯度提升樹（可選）
-xgboost>=2.0.0   # XGBoost 梯度提升樹（可選）
+category-encoders>=2.6.0
+feature-engine>=1.6.0
+scipy>=1.10.0
+seaborn>=0.12.0
 
-# 高級特徵工程（可選）
-category-encoders>=2.6.0  # 類別特徵編碼
-feature-engine>=1.6.0  # 特徵工程工具
-
-# Jupyter Notebook 完整支持（可選）
 ipykernel>=6.29.0
 jupyter>=1.0.0
 notebook>=7.0.0
 nbformat>=5.9.0
 nbconvert>=7.0.0
+rpds-py>=0.20.0
 
-# 開發工具（可選）
-black>=23.0.0  # 代碼格式化
-flake8>=6.0.0  # 代碼檢查
-pytest>=7.0.0  # 測試框架
-tqdm>=4.65.0  # 進度條
-
-# 其他工具（可選）
-scipy>=1.10.0  # 科學計算（已包含在 scikit-learn 中，但某些功能需要完整安裝）
-
-# 安裝說明：
-# 1. 最小安裝：pip install -r requirements.txt
-# 2. 完整安裝：pip install -r requirements.txt -r requirements-optional.txt
-# 3. 開發安裝：pip install -r requirements.txt -r requirements-optional.txt
+black>=23.0.0
+flake8>=6.0.0
+pytest>=7.0.0
+tqdm>=4.65.0

@@ -1,295 +1,226 @@
-"""
-Model loader for deployment - loads the latest model at startup.
-"""
-import os
-from typing import Optional, Tuple, Any, Dict
-from pathlib import Path
+from __future__ import annotations
 
-from src.pipelines.phase4_deploy_pipeline import (
-    resolve_latest_run_dir,
-    load_phase3_artifacts,
-    get_expected_columns_from_config,
-)
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import joblib
+
 from src.deployment.explainability import (
-    extract_feature_importance,
     generate_explainability_artifact,
-    load_explainability_artifact,
     get_feature_importance_summary,
+    load_explainability_artifact,
 )
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ARTIFACTS_ROOT = PROJECT_ROOT / "artifacts"
+
+DEFAULT_PHASE = "auto"  # auto -> phase4 (valid) -> phase3 (valid)
+
+
+def _load_json(path: Path) -> Dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _sorted_runs(run_dir: Path) -> List[Path]:
+    if not run_dir.exists():
+        return []
+    runs = [p for p in run_dir.iterdir() if p.is_dir() and p.name.startswith("run_")]
+    return sorted(runs, key=lambda p: p.name, reverse=True)
+
+
+def _find_model_file(run_path: Path) -> Optional[Path]:
+    candidates = ["model.joblib", "model.pkl", "pipeline.joblib", "pipeline.pkl"]
+    for name in candidates:
+        p = run_path / name
+        if p.exists():
+            return p
+
+    for p in run_path.glob("model*.joblib"):
+        return p
+    for p in run_path.glob("model*.pkl"):
+        return p
+    return None
+
+
+def _is_valid_run(run_path: Path) -> bool:
+    return _find_model_file(run_path) is not None
+
+
+def _parse_run_time(run_name: str) -> Optional[str]:
+    s = run_name.replace("run_", "")
+    try:
+        dt = datetime.strptime(s, "%Y%m%d_%H%M%S")
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return None
+
+
+def _pick_threshold(config: Dict[str, Any], metrics: Dict[str, Any], report: Dict[str, Any]) -> float:
+    for cand in [
+        metrics.get("best_f1_threshold", {}).get("threshold"),
+        report.get("statistics", {}).get("recommended_threshold"),
+        report.get("best_threshold"),
+        config.get("threshold"),
+    ]:
+        try:
+            v = float(cand)
+            if 0.0 <= v <= 1.0:
+                return v
+        except Exception:
+            pass
+    return 0.5
 
 
 class ModelLoader:
-    """
-    Singleton-like model loader that loads and caches the model.
-    
-    Usage:
-        loader = ModelLoader.get_instance()
-        model, config, threshold = loader.get_model()
-    """
-    
-    _instance = None
-    _model = None
-    _config = None
-    _metrics = None
-    _threshold_report = None
-    _threshold = 0.5
-    _run_dir = None
-    _expected_columns = None
-    _explainability_artifact = None
-    _explainability_artifact_path = None
-    
-    def __init__(self, run_dir: Optional[str] = None, generate_explainability: bool = True):
-        """
-        Initialize the model loader.
-        
-        Args:
-            run_dir: Explicit run directory to load. If None, uses latest run.
-            generate_explainability: Whether to generate explainability artifact on load
-        """
-        if ModelLoader._instance is not None:
-            return
-        
-        self._run_dir = run_dir
-        self._generate_explainability = generate_explainability
-        self._load_model()
-        ModelLoader._instance = self
-    
-    @classmethod
-    def get_instance(cls, run_dir: Optional[str] = None, generate_explainability: bool = True) -> "ModelLoader":
-        """
-        Get or create the singleton instance.
-        
-        Args:
-            run_dir: Explicit run directory (only used on first call)
-            generate_explainability: Whether to generate explainability artifact on load
-            
-        Returns:
-            ModelLoader instance
-        """
-        if cls._instance is None:
-            cls._instance = ModelLoader(run_dir, generate_explainability)
-        return cls._instance
-    
-    def _load_model(self) -> None:
-        """Load the model and artifacts."""
-        try:
-            # Resolve run directory
-            resolved_run_dir = resolve_latest_run_dir(run_dir=self._run_dir)
-            self._run_dir = str(resolved_run_dir)
-            
-            # Load artifacts
-            (self._model, self._config, self._metrics, 
-             self._threshold_report, self._threshold) = load_phase3_artifacts(resolved_run_dir)
-            
-            # Get expected columns
-            self._expected_columns = get_expected_columns_from_config(self._config)
-            
-            # Generate explainability artifact if requested
-            if self._generate_explainability:
-                self._generate_explainability_artifact()
-            
-            print(f"Model loaded successfully from: {resolved_run_dir}")
-            print(f"Model: {self._config.get('model_name', 'unknown')}")
-            print(f"Run ID: {self._config.get('run_id', 'unknown')}")
-            print(f"Threshold: {self._threshold}")
-            
-        except Exception as e:
-            print(f"Failed to load model: {e}")
-            raise
-    
-    def _generate_explainability_artifact(self) -> None:
-        """Generate and save explainability artifact."""
-        try:
-            # Create phase4 artifacts directory
-            from datetime import datetime
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            phase4_dir = Path("artifacts") / "phase4" / f"run_{timestamp}"
-            phase4_dir.mkdir(parents=True, exist_ok=True)
-            
-            # Generate artifact
-            artifact = generate_explainability_artifact(
-                model=self._model,
-                config=self._config,
-                metrics=self._metrics,
-                output_dir=phase4_dir,
-                feature_names=self._expected_columns
-            )
-            
-            self._explainability_artifact = artifact
-            self._explainability_artifact_path = phase4_dir / "explainability.json"
-            
-            print(f"Explainability artifact generated: {self._explainability_artifact_path}")
-            
-        except Exception as e:
-            print(f"Warning: Failed to generate explainability artifact: {e}")
-            # Don't raise - explainability is optional
-    
-    def get_model(self) -> Tuple[Any, Dict[str, Any], float]:
-        """
-        Get the loaded model, config, and threshold.
-        
-        Returns:
-            Tuple of (model, config, threshold)
-            
-        Raises:
-            RuntimeError: If model is not loaded
-        """
-        if self._model is None:
-            raise RuntimeError("Model not loaded. Call load_model() first.")
-        
-        return self._model, self._config, self._threshold
-    
-    def get_metrics(self) -> Dict[str, Any]:
-        """
-        Get the loaded metrics.
-        
-        Returns:
-            Metrics dictionary
-            
-        Raises:
-            RuntimeError: If model is not loaded
-        """
-        if self._metrics is None:
-            raise RuntimeError("Model not loaded. Call load_model() first.")
-        
-        return self._metrics
-    
-    def get_threshold_report(self) -> Dict[str, Any]:
-        """
-        Get the loaded threshold report.
-        
-        Returns:
-            Threshold report dictionary
-            
-        Raises:
-            RuntimeError: If model is not loaded
-        """
-        if self._threshold_report is None:
-            raise RuntimeError("Model not loaded. Call load_model() first.")
-        
-        return self._threshold_report
-    
-    def get_expected_columns(self) -> Optional[list]:
-        """
-        Get expected feature columns.
-        
-        Returns:
-            List of expected column names, or None if not available
-        """
-        return self._expected_columns
-    
-    def get_run_dir(self) -> str:
-        """
-        Get the run directory path.
-        
-        Returns:
-            Run directory path
-            
-        Raises:
-            RuntimeError: If model is not loaded
-        """
-        if self._run_dir is None:
-            raise RuntimeError("Model not loaded. Call load_model() first.")
-        
-        return self._run_dir
-    
-    def get_explainability_artifact(self) -> Optional[Dict[str, Any]]:
-        """
-        Get the explainability artifact.
-        
-        Returns:
-            Explainability artifact dictionary, or None if not available
-        """
-        return self._explainability_artifact
-    
-    def get_explainability_artifact_path(self) -> Optional[Path]:
-        """
-        Get the path to the explainability artifact.
-        
-        Returns:
-            Path to explainability.json, or None if not available
-        """
-        return self._explainability_artifact_path
-    
-    def get_feature_importance(self, top_n: int = 20) -> Dict[str, Any]:
-        """
-        Get feature importance information.
-        
-        Args:
-            top_n: Number of top features to return
-            
-        Returns:
-            Feature importance information
-        """
-        if self._explainability_artifact is not None:
-            # Use cached artifact
-            return get_feature_importance_summary(self._explainability_artifact, top_n)
-        
-        # Extract on the fly
-        try:
-            importance_info = extract_feature_importance(self._model, self._expected_columns)
-            
-            if not importance_info.get("available", False):
-                return {
-                    "available": False,
-                    "message": importance_info.get("message", "Feature importance not available")
-                }
-            
-            top_features = importance_info.get("top_features", [])
-            top_n = min(top_n, len(top_features))
-            
+    def __init__(self, phase: str = DEFAULT_PHASE) -> None:
+        self.phase = phase
+        self.model: Any = None
+        self.config: Dict[str, Any] = {}
+        self.run_path: Optional[Path] = None
+        self.model_file: Optional[Path] = None
+        self.threshold: float = 0.5
+
+    def load_latest_model(self) -> bool:
+        run_path = self._resolve_run_path()
+        return self._load_run(run_path)
+
+    def _resolve_run_path(self) -> Path:
+        env_run_dir = os.getenv("MODEL_RUN_DIR", "").strip()
+        if env_run_dir:
+            p = (PROJECT_ROOT / env_run_dir).resolve()
+            if not p.exists():
+                raise FileNotFoundError(f"MODEL_RUN_DIR not found: {p}")
+            if not _is_valid_run(p):
+                raise FileNotFoundError(f"MODEL_RUN_DIR has no model file: {p}")
+            return p
+
+        if self.phase == "auto":
+            for phase in ("phase4", "phase3"):
+                p = self._resolve_latest_valid_run(phase)
+                if p is not None:
+                    return p
+            raise FileNotFoundError("No valid runs found under artifacts/phase4 or artifacts/phase3")
+
+        p = self._resolve_latest_valid_run(self.phase)
+        if p is None:
+            raise FileNotFoundError(f"No valid runs found under: {ARTIFACTS_ROOT / self.phase}")
+        return p
+
+    def _resolve_latest_valid_run(self, phase: str) -> Optional[Path]:
+        phase_dir = ARTIFACTS_ROOT / phase
+        for run in _sorted_runs(phase_dir):
+            if _is_valid_run(run):
+                return run
+        return None
+
+    def _load_run(self, run_path: Path) -> bool:
+        model_file = _find_model_file(run_path)
+        if model_file is None:
+            raise FileNotFoundError(f"Model file not found in: {run_path}")
+
+        model = joblib.load(model_file)
+        config = _load_json(run_path / "config.json")
+        metrics = _load_json(run_path / "metrics.json")
+        threshold_report = _load_json(run_path / "threshold_report.json")
+
+        config.setdefault("metrics", metrics)
+        config.setdefault("threshold_report", threshold_report)
+
+        self.model = model
+        self.run_path = run_path
+        self.model_file = model_file
+        self.config = config
+        self.threshold = _pick_threshold(config, metrics, threshold_report)
+        return True
+
+    def get_model(self) -> Tuple[Any, Dict[str, Any]]:
+        if self.model is None or self.run_path is None:
+            self.load_latest_model()
+        if self.model is None:
+            raise RuntimeError("Model not loaded.")
+        return self.model, self.config
+
+    def get_run_info(self) -> Dict[str, Any]:
+        if self.run_path is None:
             return {
-                "available": True,
-                "importance_type": importance_info.get("importance_type"),
-                "total_features": importance_info.get("total_features"),
-                "top_features": top_features[:top_n],
-                "cumulative_importance": importance_info.get("cumulative_importance"),
-                "model_type": type(self._model).__name__
+                "run_name": "unknown",
+                "run_time": None,
+                "model_file_present": False,
+                "artifacts_path": None,
             }
-            
-        except Exception as e:
-            return {
-                "available": False,
-                "message": f"Failed to extract feature importance: {e}"
-            }
-    
-    def reload(self, run_dir: Optional[str] = None, generate_explainability: Optional[bool] = None) -> None:
-        """
-        Reload the model (useful for hot reloading).
-        
-        Args:
-            run_dir: New run directory to load. If None, reloads from current run_dir.
-            generate_explainability: Whether to generate explainability artifact. If None, uses current setting.
-        """
-        if run_dir is not None:
-            self._run_dir = run_dir
-        
-        if generate_explainability is not None:
-            self._generate_explainability = generate_explainability
-        
-        # Clear cached values
-        self._model = None
-        self._config = None
-        self._metrics = None
-        self._threshold_report = None
-        self._threshold = 0.5
-        self._expected_columns = None
-        self._explainability_artifact = None
-        self._explainability_artifact_path = None
-        
-        # Reload
-        self._load_model()
+
+        rt = self.config.get("run_time") or _parse_run_time(self.run_path.name) or self.run_path.name.replace("run_", "")
+        return {
+            "run_name": self.run_path.name,
+            "run_time": rt,
+            "model_file_present": bool(self.model_file and self.model_file.exists()),
+            "artifacts_path": str(self.run_path),
+        }
+
+    def get_explainability_artifact_path(self) -> Optional[str]:
+        if self.run_path is None:
+            return None
+        p = self.run_path / "feature_importance.json"
+        return str(p) if p.exists() else None
+
+    def get_explainability_artifact(self) -> Tuple[bool, Optional[Dict[str, Any]], str]:
+        if self.run_path is None:
+            return False, None, "Model not loaded."
+        ok, data, err = load_explainability_artifact(self.run_path)
+        return ok, data, err or ""
+
+    def get_feature_importance(self, top_n: int = 20) -> Tuple[bool, Optional[str], List[Dict[str, Any]], str]:
+        if self.run_path is None or self.model is None:
+            return False, None, [], "Model not loaded."
+
+        ok, data, err = load_explainability_artifact(self.run_path)
+        if ok and data:
+            method = str(data.get("method", "unknown"))
+            items = get_feature_importance_summary(data, top_n=top_n)
+            return True, method, items, "Loaded from artifact."
+
+        feature_names = self._get_feature_names()
+        if not feature_names:
+            return False, None, [], "Feature names not found in config."
+
+        available, artifact_path, msg = generate_explainability_artifact(
+            model=self.model,
+            feature_names=feature_names,
+            output_dir=self.run_path,
+            top_n=top_n,
+        )
+        if not available or artifact_path is None:
+            return False, None, [], msg
+
+        ok2, data2, err2 = load_explainability_artifact(self.run_path)
+        if not ok2 or not data2:
+            return False, None, [], err2 or "Failed to load generated artifact."
+
+        method2 = str(data2.get("method", "unknown"))
+        items2 = get_feature_importance_summary(data2, top_n=top_n)
+        return True, method2, items2, msg
+
+    def _get_feature_names(self) -> List[str]:
+        for key in ("expected_columns", "feature_columns", "features", "selected_features"):
+            cols = self.config.get(key)
+            if isinstance(cols, list) and all(isinstance(x, str) for x in cols):
+                return cols
+        return []
 
 
-def get_model_loader(run_dir: Optional[str] = None, generate_explainability: bool = True) -> ModelLoader:
-    """
-    Convenience function to get the model loader instance.
-    
-    Args:
-        run_dir: Explicit run directory (only used on first call)
-        generate_explainability: Whether to generate explainability artifact on load
-        
-    Returns:
-        ModelLoader instance
-    """
-    return ModelLoader.get_instance(run_dir, generate_explainability)
+_model_loader: Optional[ModelLoader] = None
+
+
+def get_model_loader() -> ModelLoader:
+    global _model_loader
+    if _model_loader is None:
+        _model_loader = ModelLoader()
+    return _model_loader

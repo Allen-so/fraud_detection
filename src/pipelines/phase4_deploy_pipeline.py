@@ -1,427 +1,223 @@
-"""
-Phase 4 deployment pipeline - single source of truth for loading models and making predictions.
-"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import shutil
+from datetime import datetime, UTC
 from pathlib import Path
-from typing import Optional, Dict, Any, Tuple, List, Union
-from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import joblib
-import pandas as pd
 import numpy as np
+import pandas as pd
+
+REQUIRED_FILES = ("model.joblib", "config.json", "metrics.json", "threshold_report.json")
 
 
 def resolve_latest_run_dir(base_dir: str = "artifacts/phase3", run_dir: Optional[str] = None) -> Path:
-    """
-    Resolve the run directory to use.
-    
-    Priority:
-    1. Explicit run_dir if provided
-    2. Environment variable MODEL_RUN_DIR
-    3. Latest run in base_dir (by timestamp in run_YYYYMMDD_HHMMSS) that has all required artifacts
-    
-    Args:
-        base_dir: Base directory containing phase3 runs
-        run_dir: Explicit run directory (overrides everything)
-        
-    Returns:
-        Path to the run directory
-        
-    Raises:
-        FileNotFoundError: If no valid run directory found
-    """
-    # 1. Explicit run_dir
-    if run_dir is not None:
-        path = Path(run_dir)
-        if path.exists():
-            return path.resolve()
-        raise FileNotFoundError(f"Explicit run_dir not found: {run_dir}")
-    
-    # 2. Environment variable
-    env_run_dir = os.environ.get("MODEL_RUN_DIR")
-    if env_run_dir:
-        path = Path(env_run_dir)
-        if path.exists():
-            return path.resolve()
-        # If env var is set but path doesn't exist, warn but continue
-        print(f"Warning: MODEL_RUN_DIR={env_run_dir} not found, falling back to latest run")
-    
-    # 3. Find latest run in base_dir that has all required artifacts
-    base_path = Path(base_dir)
-    if not base_path.exists():
-        raise FileNotFoundError(f"Base directory not found: {base_dir}")
-    
-    # Find directories matching run_YYYYMMDD_HHMMSS pattern
-    valid_run_dirs = []
-    for item in base_path.iterdir():
-        if item.is_dir() and item.name.startswith("run_"):
-            # Try to parse timestamp from name
-            try:
-                # run_20260203_195510
-                timestamp_str = item.name[4:]  # Remove "run_"
-                # Validate format (YYYYMMDD_HHMMSS)
-                if len(timestamp_str) == 15 and "_" in timestamp_str:
-                    # Check if all required artifacts exist
-                    required_files = [
-                        item / "model.joblib",
-                        item / "config.json",
-                        item / "metrics.json",
-                        item / "threshold_report.json",
-                    ]
-                    if all(f.exists() for f in required_files):
-                        valid_run_dirs.append(item)
-            except Exception:
-                continue
-    
-    if not valid_run_dirs:
-        raise FileNotFoundError(f"No valid run directories found in {base_dir} (with all required artifacts)")
-    
-    # Sort by name (which includes timestamp) descending
-    latest_run = sorted(valid_run_dirs, key=lambda x: x.name, reverse=True)[0]
-    print(f"Selected run directory: {latest_run.name}")
-    return latest_run.resolve()
+    if run_dir:
+        p = Path(run_dir)
+        if p.exists():
+            return p.resolve()
+        raise FileNotFoundError(f"run_dir not found: {run_dir}")
+
+    env = os.environ.get("MODEL_RUN_DIR")
+    if env:
+        p = Path(env)
+        if p.exists():
+            return p.resolve()
+
+    base = Path(base_dir)
+    if not base.exists():
+        raise FileNotFoundError(f"base_dir not found: {base_dir}")
+
+    candidates: List[Path] = []
+    for d in base.iterdir():
+        if d.is_dir() and d.name.startswith("run_") and all((d / f).exists() for f in REQUIRED_FILES):
+            candidates.append(d)
+
+    if not candidates:
+        raise FileNotFoundError(f"No valid run dirs in {base_dir} (missing required artifacts).")
+
+    return sorted(candidates, key=lambda x: x.name, reverse=True)[0].resolve()
 
 
 def load_phase3_artifacts(run_dir: Union[str, Path]) -> Tuple[Any, Dict[str, Any], Dict[str, Any], Dict[str, Any], float]:
-    """
-    Load all artifacts from a phase3 run directory.
-    
-    Args:
-        run_dir: Path to the run directory
-        
-    Returns:
-        Tuple of (model, config, metrics, threshold_report, best_threshold)
-        
-    Raises:
-        FileNotFoundError: If any required artifact is missing
-        ValueError: If artifacts are malformed
-    """
-    run_path = Path(run_dir)
-    
-    # Required files
-    model_path = run_path / "model.joblib"
-    config_path = run_path / "config.json"
-    metrics_path = run_path / "metrics.json"
-    threshold_path = run_path / "threshold_report.json"
-    
-    for path, name in [
-        (model_path, "model.joblib"),
-        (config_path, "config.json"),
-        (metrics_path, "metrics.json"),
-        (threshold_path, "threshold_report.json"),
-    ]:
-        if not path.exists():
-            raise FileNotFoundError(f"Required artifact not found in {run_dir}: {name}")
-    
-    # Load model
+    p = Path(run_dir)
+    for f in REQUIRED_FILES:
+        if not (p / f).exists():
+            raise FileNotFoundError(f"Missing artifact in {p}: {f}")
+
+    model = joblib.load(p / "model.joblib")
+    config = json.loads((p / "config.json").read_text(encoding="utf-8"))
+    metrics = json.loads((p / "metrics.json").read_text(encoding="utf-8"))
+    threshold_report = json.loads((p / "threshold_report.json").read_text(encoding="utf-8"))
+
+    thr = 0.5
     try:
-        model = joblib.load(model_path)
-    except Exception as e:
-        raise ValueError(f"Failed to load model from {model_path}: {e}")
-    
-    # Load config
-    try:
-        with open(config_path, 'r', encoding='utf-8') as f:
-            config = json.load(f)
-    except Exception as e:
-        raise ValueError(f"Failed to load config from {config_path}: {e}")
-    
-    # Load metrics
-    try:
-        with open(metrics_path, 'r', encoding='utf-8') as f:
-            metrics = json.load(f)
-    except Exception as e:
-        raise ValueError(f"Failed to load metrics from {metrics_path}: {e}")
-    
-    # Load threshold report
-    try:
-        with open(threshold_path, 'r', encoding='utf-8') as f:
-            threshold_report = json.load(f)
-    except Exception as e:
-        raise ValueError(f"Failed to load threshold report from {threshold_path}: {e}")
-    
-    # Extract best threshold (from best_f1_threshold in metrics)
-    try:
-        best_threshold = metrics.get("best_f1_threshold", {}).get("threshold", 0.5)
-        if not isinstance(best_threshold, (int, float)):
-            best_threshold = 0.5
+        thr = float(metrics.get("best_f1_threshold", {}).get("threshold", thr))
     except Exception:
-        best_threshold = 0.5
-    
-    return model, config, metrics, threshold_report, float(best_threshold)
+        thr = 0.5
+    if thr == 0.5:
+        try:
+            thr = float(threshold_report.get("statistics", {}).get("recommended_threshold", thr))
+        except Exception:
+            pass
+
+    return model, config, metrics, threshold_report, float(thr)
 
 
-def validate_input_dataframe(df: pd.DataFrame, expected_columns: Optional[List[str]] = None) -> None:
-    """
-    Validate input DataFrame for prediction.
-    
-    Args:
-        df: Input DataFrame
-        expected_columns: List of expected column names. If None, only checks for 'Class' absence.
-        
-    Raises:
-        ValueError: If validation fails
-    """
-    if df.empty:
-        raise ValueError("Input DataFrame is empty")
-    
-    # Check for 'Class' column (should not be present in prediction input)
-    if "Class" in df.columns:
-        raise ValueError("Input DataFrame contains 'Class' column. This should be removed for prediction.")
-    
-    # Check expected columns if provided
-    if expected_columns is not None:
-        # Note: We don't raise errors for missing/extra columns here anymore
-        # The predict function will handle them with warnings and appropriate actions
-        pass
+def get_expected_columns(config: Dict[str, Any], model: Any) -> Optional[List[str]]:
+    cols = config.get("feature_columns")
+    if isinstance(cols, list) and all(isinstance(c, str) for c in cols):
+        return cols
+    if hasattr(model, "feature_names_in_"):
+        return list(model.feature_names_in_)
+    return None
 
 
 def predict(
-    df: pd.DataFrame, 
-    model: Any, 
-    threshold: float = 0.5,
-    validate: bool = True,
-    expected_columns: Optional[List[str]] = None
+    df: pd.DataFrame,
+    model: Any,
+    threshold: float,
+    expected_columns: Optional[List[str]] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Make predictions using the loaded model.
-    
-    Args:
-        df: Input DataFrame (should not contain 'Class' column)
-        model: Loaded model object
-        threshold: Probability threshold for binary classification
-        validate: Whether to validate input DataFrame
-        expected_columns: List of expected column names for validation
-        
-    Returns:
-        Tuple of (probabilities, labels) where:
-        - probabilities: array of shape (n_samples,) with probability of positive class
-        - labels: array of shape (n_samples,) with 0/1 predictions based on threshold
-        
-    Raises:
-        ValueError: If validation fails or prediction fails
-    """
-    if validate:
-        validate_input_dataframe(df, expected_columns)
-    
-    try:
-        # Handle schema mismatch if expected_columns is provided
-        if expected_columns is not None:
-            # 1. Check for missing columns and fill with 0.0
-            missing_cols = set(expected_columns) - set(df.columns)
-            if missing_cols:
-                print(f"Warning: Missing columns detected. Filling with 0.0: {sorted(missing_cols)}")
-                for col in missing_cols:
-                    df[col] = 0.0
-            
-            # 2. Check for extra columns and drop them
-            extra_cols = set(df.columns) - set(expected_columns)
-            if extra_cols:
-                print(f"Warning: Extra columns detected. Dropping: {sorted(extra_cols)}")
-                df = df.drop(columns=list(extra_cols))
-            
-            # 3. Reorder columns to match expected order
-            df = df[expected_columns]
-        
-        # If model has feature_names_in_, use that for reordering
-        elif hasattr(model, 'feature_names_in_'):
-            model_features = model.feature_names_in_.tolist()
-            # Check if all model features are in the DataFrame
-            missing_features = set(model_features) - set(df.columns)
-            if missing_features:
-                raise ValueError(f"Missing features required by model: {sorted(missing_features)}")
-            
-            # Reorder DataFrame columns to match model's feature order
-            df = df[model_features]
-        
-        # Get probability predictions
-        if hasattr(model, "predict_proba"):
-            proba = model.predict_proba(df)[:, 1]  # Positive class probability
-        elif hasattr(model, "decision_function"):
-            # For models without predict_proba (e.g., linear SVM)
-            scores = model.decision_function(df)
-            # Normalize to [0, 1] using sigmoid
-            proba = 1 / (1 + np.exp(-scores))
-        else:
-            # Fallback: use predict and treat as probability (0 or 1)
-            proba = model.predict(df).astype(float)
-    except Exception as e:
-        raise ValueError(f"Prediction failed: {e}")
-    
-    # Apply threshold
-    labels = (proba >= threshold).astype(int)
-    
+    if df.empty:
+        raise ValueError("Input DataFrame is empty")
+    if "Class" in df.columns:
+        df = df.drop(columns=["Class"])
+
+    if expected_columns is not None:
+        missing = [c for c in expected_columns if c not in df.columns]
+        extra = [c for c in df.columns if c not in expected_columns]
+        for c in missing:
+            df[c] = 0.0
+        if extra:
+            df = df.drop(columns=extra)
+        df = df[expected_columns]
+
+    if hasattr(model, "predict_proba"):
+        proba = np.asarray(model.predict_proba(df))[:, 1].astype(float)
+    elif hasattr(model, "decision_function"):
+        scores = np.asarray(model.decision_function(df), dtype=float)
+        proba = 1.0 / (1.0 + np.exp(-np.clip(scores, -50, 50)))
+    else:
+        proba = np.asarray(model.predict(df), dtype=float).ravel()
+        proba = np.clip(proba, 0.0, 1.0)
+
+    labels = (proba >= float(threshold)).astype(int)
     return proba, labels
 
 
-def get_expected_columns_from_config(config: Dict[str, Any]) -> Optional[List[str]]:
-    """
-    Extract expected feature columns from config.
-    
-    Args:
-        config: Loaded config dictionary
-        
-    Returns:
-        List of expected column names, or None if not available
-    """
-    # Try to get feature_columns from config
-    feature_columns = config.get("feature_columns")
-    
-    if feature_columns is None:
-        # For backward compatibility with older runs that don't have feature_columns
-        return None
-    
-    if not isinstance(feature_columns, list):
-        print(f"Warning: feature_columns in config is not a list: {type(feature_columns)}")
-        return None
-    
-    if not all(isinstance(col, str) for col in feature_columns):
-        print(f"Warning: feature_columns contains non-string values")
-        return None
-    
-    return feature_columns
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
-def generate_explainability_artifact(
-    model: Any,
-    config: Dict[str, Any],
-    metrics: Dict[str, Any],
-    output_dir: Optional[Path] = None,
-    feature_names: Optional[List[str]] = None
-) -> Dict[str, Any]:
-    """
-    Generate explainability artifact for the model.
-    
-    Args:
-        model: Trained model
-        config: Model configuration
-        metrics: Model metrics
-        output_dir: Directory to save artifact. If None, creates artifacts/phase4/run_YYYYMMDD_HHMMSS/
-        feature_names: List of feature names
-        
-    Returns:
-        Explainability artifact dictionary
-    """
+def export_phase4_bundle(
+    source_phase3_run: Union[str, Path],
+    out_base: Union[str, Path] = "artifacts/phase4",
+) -> Path:
+    src = Path(source_phase3_run).resolve()
+    out_base = Path(out_base).resolve()
+    out_base.mkdir(parents=True, exist_ok=True)
+
+    run_id = datetime.now().strftime("run_%Y%m%d_%H%M%S")
+    dst = out_base / run_id
+    dst.mkdir(parents=True, exist_ok=False)
+
+    for f in REQUIRED_FILES:
+        shutil.copy2(src / f, dst / f)
+
+    config = json.loads((dst / "config.json").read_text(encoding="utf-8"))
+    metrics = json.loads((dst / "metrics.json").read_text(encoding="utf-8"))
+    threshold_report = json.loads((dst / "threshold_report.json").read_text(encoding="utf-8"))
+
+    thr = 0.5
     try:
-        # Import explainability module
-        from src.deployment.explainability import generate_explainability_artifact as generate_artifact
-        
-        # Generate artifact
-        artifact = generate_artifact(
-            model=model,
-            config=config,
-            metrics=metrics,
-            output_dir=output_dir,
-            feature_names=feature_names
-        )
-        
-        return artifact
-        
-    except ImportError:
-        print("Warning: Explainability module not available. Skipping explainability artifact generation.")
-        return {}
-    except Exception as e:
-        print(f"Warning: Failed to generate explainability artifact: {e}")
-        return {}
+        thr = float(metrics.get("best_f1_threshold", {}).get("threshold", thr))
+    except Exception:
+        thr = 0.5
+    if thr == 0.5:
+        try:
+            thr = float(threshold_report.get("statistics", {}).get("recommended_threshold", thr))
+        except Exception:
+            pass
+
+    expected_cols = None
+    for key in ("expected_columns", "feature_columns", "features", "selected_features"):
+        cols = config.get(key)
+        if isinstance(cols, list) and all(isinstance(x, str) for x in cols):
+            expected_cols = cols
+            break
+
+    deployment_config = {
+        "created_at_utc": datetime.now(UTC).isoformat(timespec="seconds"),
+        "source_phase3_run": str(src),
+        "model_file": "model.joblib",
+        "threshold": float(thr),
+        "expected_columns_count": len(expected_cols) if expected_cols else None,
+        "api": {"title": "Fraud Detection API", "version": "1.0.0"},
+    }
+    (dst / "deployment_config.json").write_text(json.dumps(deployment_config, indent=2), encoding="utf-8")
+
+    manifest_files = ["model.joblib", "config.json", "metrics.json", "threshold_report.json", "deployment_config.json"]
+    manifest = {
+        "run": run_id,
+        "files": [
+            {"name": name, "bytes": (dst / name).stat().st_size, "sha256": _sha256(dst / name)} for name in manifest_files
+        ],
+    }
+    (dst / "model_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    return dst
 
 
-def main():
-    """Example usage of the deployment pipeline."""
+def main() -> int:
     import argparse
-    
-    parser = argparse.ArgumentParser(description="Phase 4 deployment pipeline example")
-    parser.add_argument("--run-dir", help="Explicit run directory to load")
-    parser.add_argument("--base-dir", default="artifacts/phase3", help="Base directory for finding latest run")
-    parser.add_argument("--input-csv", help="CSV file with data to predict on")
-    parser.add_argument("--threshold", type=float, help="Custom threshold (overrides best threshold)")
-    parser.add_argument("--generate-explainability", action="store_true", 
-                       help="Generate explainability artifact")
-    parser.add_argument("--explainability-output-dir", 
-                       help="Directory to save explainability artifact (default: artifacts/phase4/run_YYYYMMDD_HHMMSS/)")
-    
-    args = parser.parse_args()
-    
-    try:
-        # Resolve run directory
-        run_dir = resolve_latest_run_dir(args.base_dir, args.run_dir)
-        print(f"Loading model from: {run_dir}")
-        
-        # Load artifacts
-        model, config, metrics, threshold_report, best_threshold = load_phase3_artifacts(run_dir)
-        
-        # Use custom threshold if provided, otherwise use best threshold
-        threshold = args.threshold if args.threshold is not None else best_threshold
-        print(f"Using threshold: {threshold} (best F1 threshold: {best_threshold})")
-        
-        # Generate explainability artifact if requested
-        if args.generate_explainability:
-            print("\nGenerating explainability artifact...")
-            
-            # Get expected columns for feature names
-            expected_columns = get_expected_columns_from_config(config)
-            
-            # Determine output directory
-            output_dir = None
-            if args.explainability_output_dir:
-                output_dir = Path(args.explainability_output_dir)
-            else:
-                # Create default phase4 artifacts directory
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                output_dir = Path("artifacts") / "phase4" / f"run_{timestamp}"
-            
-            # Generate artifact
-            artifact = generate_explainability_artifact(
-                model=model,
-                config=config,
-                metrics=metrics,
-                output_dir=output_dir,
-                feature_names=expected_columns
-            )
-            
-            if artifact:
-                print(f"Explainability artifact generated successfully")
-                if output_dir:
-                    print(f"Artifact saved to: {output_dir}")
-            else:
-                print(f"Explainability artifact generation failed or skipped")
-        
-        # Load input data if provided
-        if args.input_csv:
-            df = pd.read_csv(args.input_csv)
-            if "Class" in df.columns:
-                df = df.drop(columns=["Class"])
-            
-            # Get expected columns (if available)
-            expected_columns = get_expected_columns_from_config(config)
-            
-            # Make predictions
-            proba, labels = predict(df, model, threshold, expected_columns=expected_columns)
-            
-            # Create output DataFrame
-            result_df = df.copy()
-            result_df["predicted_probability"] = proba
-            result_df["predicted_label"] = labels
-            
-            # Save results
-            output_path = Path(args.input_csv).with_suffix(".predictions.csv")
-            result_df.to_csv(output_path, index=False)
-            print(f"Predictions saved to: {output_path}")
-            print(f"Prediction summary: {labels.sum()} positive out of {len(labels)} samples")
-        else:
-            print("No input CSV provided. Model loaded successfully.")
-            print(f"Model info: {config.get('model_name', 'unknown')}")
-            print(f"Run ID: {config.get('run_id', 'unknown')}")
-            print(f"Best F1 threshold: {best_threshold}")
-    
-    except Exception as e:
-        print(f"Error: {e}")
-        return 1
-    
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run-dir")
+    ap.add_argument("--base-dir", default="artifacts/phase3")
+    ap.add_argument("--input-csv")
+    ap.add_argument("--threshold", type=float)
+
+    ap.add_argument("--export-phase4", action="store_true")
+    ap.add_argument("--phase4-out", default="artifacts/phase4")
+    args = ap.parse_args()
+
+    run_dir = resolve_latest_run_dir(args.base_dir, args.run_dir)
+
+    if args.export_phase4:
+        out = export_phase4_bundle(run_dir, out_base=args.phase4_out)
+        print(f"phase4: exported bundle -> {out}")
+        return 0
+
+    model, config, metrics, report, best_thr = load_phase3_artifacts(run_dir)
+    thr = float(args.threshold) if args.threshold is not None else best_thr
+    expected = get_expected_columns(config, model)
+
+    if args.input_csv:
+        df = pd.read_csv(args.input_csv)
+        proba, labels = predict(df, model, thr, expected_columns=expected)
+
+        out_df = df.drop(columns=["Class"], errors="ignore").copy()
+        out_df["predicted_probability"] = proba
+        out_df["predicted_label"] = labels
+
+        out_path = Path(args.input_csv).with_suffix(".predictions.csv")
+        out_df.to_csv(out_path, index=False)
+        print(f"phase4: saved {out_path} (pos={int(labels.sum())}/{len(labels)})")
+        return 0
+
+    print(f"phase4: loaded {run_dir.name} model={config.get('model_name','unknown')} thr={thr}")
+    print(f"phase4: roc_auc={metrics.get('roc_auc')} pr_auc={metrics.get('pr_auc')}")
     return 0
 
 
 if __name__ == "__main__":
-    exit(main())
+    raise SystemExit(main())

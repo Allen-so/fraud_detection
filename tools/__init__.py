@@ -1,4 +1,1 @@
-"""
-Tools package for fraud detection project.
-Contains QA scripts and utilities.
-"""
+"""Project utilities (cleanup, artifact pruning, notebook runner)."""

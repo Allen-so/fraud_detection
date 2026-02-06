@@ -1,457 +1,254 @@
-"""
-特徵選擇模塊
+from __future__ import annotations
 
-此模塊包含特徵選擇功能，包括相關性分析、互信息評分、遞歸特徵消除和基於模型的特徵重要性。
-"""
+import logging
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-import pandas as pd
 import numpy as np
-from sklearn.feature_selection import (
-    mutual_info_classif,
-    SelectKBest,
-    RFE,
-    SelectFromModel
-)
+import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.feature_selection import RFE, mutual_info_classif
 from sklearn.linear_model import LogisticRegression
-from sklearn.preprocessing import StandardScaler
-import warnings
-warnings.filterwarnings('ignore')
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class SelectionSummary:
+    method: str
+    n_selected: int
+    selected_features: List[str]
+
+
+def _numeric_xy_from_df(df: pd.DataFrame, target_col: str) -> Tuple[pd.DataFrame, np.ndarray, List[str]]:
+    if target_col not in df.columns:
+        raise ValueError(f"target_col '{target_col}' not found")
+
+    x = df.drop(columns=[target_col])
+    y = pd.to_numeric(df[target_col], errors="coerce").fillna(0.0).astype(int).to_numpy()
+
+    cols = list(x.select_dtypes(include=[np.number]).columns)
+    if not cols:
+        return pd.DataFrame(index=df.index), y, []
+
+    X = x[cols].apply(pd.to_numeric, errors="coerce").fillna(0.0)
+    return X, y, cols
+
+
+def _numeric_xy_from_xy(X: Union[pd.DataFrame, np.ndarray], y: Union[pd.Series, np.ndarray]) -> Tuple[np.ndarray, np.ndarray, List[str]]:
+    if isinstance(X, pd.DataFrame):
+        cols = list(X.select_dtypes(include=[np.number]).columns)
+        Xn = X[cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).to_numpy()
+        names = cols
+    else:
+        Xn = np.asarray(X)
+        names = [f"feature_{i}" for i in range(Xn.shape[1])]
+
+    yn = pd.to_numeric(pd.Series(y), errors="coerce").fillna(0.0).astype(int).to_numpy()
+    return Xn, yn, names
+
+
+def _minmax(scores: Dict[str, float]) -> Dict[str, float]:
+    if not scores:
+        return {}
+    vals = np.array(list(scores.values()), dtype=float)
+    vmin, vmax = float(vals.min()), float(vals.max())
+    if abs(vmax - vmin) < 1e-12:
+        return {k: 0.0 for k in scores}
+    return {k: float((v - vmin) / (vmax - vmin)) for k, v in scores.items()}
+
+
+def _to_dict(scores: Union[Dict[str, float], pd.Series]) -> Dict[str, float]:
+    if isinstance(scores, pd.Series):
+        return {str(k): float(v) for k, v in scores.to_dict().items()}
+    return {str(k): float(v) for k, v in scores.items()}
+
+
+def _as_series(scores: Dict[str, float]) -> pd.Series:
+    if not scores:
+        return pd.Series(dtype=float)
+    return pd.Series(scores).sort_values(ascending=False)
 
 
 class FeatureSelector:
-    """特徵選擇器類別"""
-    
-    def __init__(self, random_state=42):
-        """
-        初始化特徵選擇器
-        
-        參數:
-        random_state: 隨機種子
-        """
-        self.random_state = random_state
-        self.selected_features = []
-        self.feature_scores = {}
-        
-    def correlation_analysis(self, df, target_col, threshold=0.1):
-        """
-        相關性分析
-        
-        參數:
-        df: pandas DataFrame
-        target_col: 目標變量列名
-        threshold: 相關性閾值
-        
-        返回:
-        相關性分數 Series (按絕對值排序)
-        """
-        # 計算與目標變量的相關性
-        correlations = df.corr()[target_col].drop(target_col)
-        
-        # 按絕對值排序
-        abs_correlations = correlations.abs().sort_values(ascending=False)
-        
-        # 篩選超過閾值的特徵
-        significant_features = abs_correlations[abs_correlations > threshold]
-        
-        print(f"相關性分析完成:")
-        print(f"  總特徵數: {len(correlations)}")
-        print(f"  相關性 > {threshold} 的特徵數: {len(significant_features)}")
-        
-        # 保存分數
-        self.feature_scores['correlation'] = correlations
-        
-        return abs_correlations
-    
-    def mutual_information(self, df, target_col, n_features='all'):
-        """
-        互信息評分
-        
-        參數:
-        df: pandas DataFrame
-        target_col: 目標變量列名
-        n_features: 選擇的特徵數量 ('all' 或整數)
-        
-        返回:
-        互信息分數 Series
-        """
-        # 分離特徵和目標變量
-        X = df.drop(target_col, axis=1)
-        y = df[target_col]
-        
-        # 確保目標變量是整數類型（分類問題）
-        if y.dtype != 'int':
-            # 嘗試轉換為整數
-            try:
-                y = y.astype(int)
-            except:
-                # 如果無法轉換，使用分箱
-                print("警告: 目標變量不是整數，使用分箱轉換為類別")
-                y = pd.qcut(y, q=5, labels=False)
-        
-        # 計算互信息
-        mi_scores = mutual_info_classif(X, y, random_state=self.random_state)
-        
-        # 創建分數 Series
-        mi_series = pd.Series(mi_scores, index=X.columns)
-        mi_series = mi_series.sort_values(ascending=False)
-        
-        # 選擇特徵
-        if n_features != 'all':
-            mi_series = mi_series.head(n_features)
-        
-        print(f"互信息評分完成:")
-        print(f"  計算了 {len(mi_scores)} 個特徵的互信息")
-        print(f"  最高互信息: {mi_series.max():.4f}")
-        print(f"  最低互信息: {mi_series.min():.4f}")
-        
-        # 保存分數
-        self.feature_scores['mutual_information'] = mi_series
-        
-        return mi_series
-    
-    def recursive_feature_elimination(self, X, y, n_features=10, estimator=None):
-        """
-        遞歸特徵消除 (RFE)
-        
-        參數:
-        X: 特徵 DataFrame
-        y: 目標變量 Series
-        n_features: 要選擇的特徵數量
-        estimator: 基礎估計器 (None 則使用 LogisticRegression)
-        
-        返回:
-        選擇的特徵列表和 RFE 對象
-        """
+    """
+    Feature selection for binary classification.
+
+    Notebook-friendly:
+      - correlation_analysis / mutual_information / rfe / feature_importance return pd.Series (supports .head()).
+
+    Pipeline-friendly:
+      - method_scores stores raw dicts
+      - ensemble_scores returns dict
+      - select_top_features returns List[str]
+    """
+
+    def __init__(self, verbose: bool = False, random_state: int = 42) -> None:
+        self.verbose = bool(verbose)
+        self.random_state = int(random_state)
+        self.feature_scores: Dict[str, float] = {}
+        self.method_scores: Dict[str, Dict[str, float]] = {}
+        self.selected_features: List[str] = []
+
+    def correlation_analysis(self, df: pd.DataFrame, target_col: str = "Class") -> pd.Series:
+        X, y, cols = _numeric_xy_from_df(df, target_col)
+        if not cols:
+            s = pd.Series(dtype=float)
+            self.method_scores["correlation"] = {}
+            return s
+
+        y_s = pd.Series(y, index=df.index)
+        corr = X.corrwith(y_s).abs().fillna(0.0)
+        scores = {c: float(corr.loc[c]) for c in cols}
+        self.method_scores["correlation"] = scores
+        return _as_series(scores)
+
+    def mutual_information(self, df: pd.DataFrame, target_col: str = "Class") -> pd.Series:
+        X, y, cols = _numeric_xy_from_df(df, target_col)
+        if not cols:
+            s = pd.Series(dtype=float)
+            self.method_scores["mutual_info"] = {}
+            return s
+
+        mi = mutual_info_classif(X.to_numpy(), y, random_state=self.random_state)
+        scores = {c: float(v) for c, v in zip(cols, mi)}
+        self.method_scores["mutual_info"] = scores
+        return _as_series(scores)
+
+    def recursive_feature_elimination(
+        self,
+        df: pd.DataFrame,
+        target_col: str = "Class",
+        n_features: int = 20,
+        estimator: Optional[Any] = None,
+    ) -> pd.Series:
+        X, y, cols = _numeric_xy_from_df(df, target_col)
+        if not cols:
+            s = pd.Series(dtype=float)
+            self.method_scores["rfe"] = {}
+            return s
+
         if estimator is None:
             estimator = LogisticRegression(
+                max_iter=2000,
+                solver="liblinear",
+                class_weight="balanced",
                 random_state=self.random_state,
-                max_iter=1000
             )
-        
-        # 初始化 RFE
-        rfe = RFE(
-            estimator=estimator,
-            n_features_to_select=n_features,
-            step=1
-        )
-        
-        # 擬合 RFE
-        rfe.fit(X, y)
-        
-        # 獲取選擇的特徵
-        selected_features = X.columns[rfe.support_].tolist()
-        ranking = rfe.ranking_
-        
-        print(f"遞歸特徵消除完成:")
-        print(f"  選擇了 {len(selected_features)} 個特徵")
-        print(f"  特徵排名: {ranking}")
-        
-        # 保存結果
-        self.feature_scores['rfe_ranking'] = pd.Series(ranking, index=X.columns)
-        self.selected_features = selected_features
-        
-        return selected_features, rfe
-    
-    def feature_importance(self, X, y, estimator=None, n_features=10):
-        """
-        基於模型的特徵重要性
-        
-        參數:
-        X: 特徵 DataFrame
-        y: 目標變量 Series
-        estimator: 基礎估計器 (None 則使用 RandomForestClassifier)
-        n_features: 要選擇的特徵數量
-        
-        返回:
-        特徵重要性分數 Series
-        """
-        if estimator is None:
-            estimator = RandomForestClassifier(
-                n_estimators=100,
-                random_state=self.random_state,
-                n_jobs=-1
-            )
-        
-        # 確保目標變量是整數類型（分類問題）
-        if y.dtype != 'int':
-            # 嘗試轉換為整數
-            try:
-                y = y.astype(int)
-            except:
-                # 如果無法轉換，使用分箱
-                print("警告: 目標變量不是整數，使用分箱轉換為類別")
-                y = pd.qcut(y, q=5, labels=False)
-        
-        # 擬合模型
-        estimator.fit(X, y)
-        
-        # 獲取特徵重要性
-        if hasattr(estimator, 'feature_importances_'):
-            importances = estimator.feature_importances_
-        elif hasattr(estimator, 'coef_'):
-            importances = np.abs(estimator.coef_[0])
+
+        k = max(1, min(int(n_features), len(cols)))
+        rfe = RFE(estimator, n_features_to_select=k)
+        rfe.fit(X.to_numpy(), y)
+
+        ranks = rfe.ranking_.astype(float)
+        scores = {c: float(1.0 / r) for c, r in zip(cols, ranks)}
+        self.method_scores["rfe"] = scores
+        return _as_series(scores)
+
+    def feature_importance(
+        self,
+        X_or_df: Union[pd.DataFrame, np.ndarray],
+        y: Optional[Union[pd.Series, np.ndarray]] = None,
+        target_col: str = "Class",
+        n_estimators: int = 200,
+    ) -> pd.Series:
+        # supports both:
+        # - feature_importance(df, target_col="Class")
+        # - feature_importance(X, y)
+        if y is None and isinstance(X_or_df, pd.DataFrame) and target_col in X_or_df.columns:
+            X, y_arr, cols = _numeric_xy_from_df(X_or_df, target_col)
+            Xn = X.to_numpy()
+            yn = y_arr
+            names = cols
         else:
-            raise ValueError("估計器沒有 feature_importances_ 或 coef_ 屬性")
-        
-        # 創建分數 Series
-        importance_series = pd.Series(importances, index=X.columns)
-        importance_series = importance_series.sort_values(ascending=False)
-        
-        # 選擇 top n 特徵
-        top_features = importance_series.head(n_features)
-        
-        print(f"特徵重要性分析完成:")
-        print(f"  計算了 {len(importances)} 個特徵的重要性")
-        print(f"  最高重要性: {importance_series.max():.4f}")
-        print(f"  最低重要性: {importance_series.min():.4f}")
-        
-        # 保存分數
-        self.feature_scores['feature_importance'] = importance_series
-        
-        return importance_series
-    
-    def select_from_model(self, X, y, estimator=None, threshold='mean'):
-        """
-        使用 SelectFromModel 選擇特徵
-        
-        參數:
-        X: 特徵 DataFrame
-        y: 目標變量 Series
-        estimator: 基礎估計器 (None 則使用 RandomForestClassifier)
-        threshold: 選擇閾值 ('mean', 'median', 或具體數值)
-        
-        返回:
-        選擇的特徵列表和 SelectFromModel 對象
-        """
-        if estimator is None:
-            estimator = RandomForestClassifier(
-                n_estimators=100,
-                random_state=self.random_state,
-                n_jobs=-1
-            )
-        
-        # 初始化 SelectFromModel
-        selector = SelectFromModel(
-            estimator=estimator,
-            threshold=threshold,
-            prefit=False
+            Xn, yn, names = _numeric_xy_from_xy(X_or_df, y)
+
+        if Xn.size == 0 or len(names) == 0:
+            self.method_scores["rf_importance"] = {}
+            return pd.Series(dtype=float)
+
+        clf = RandomForestClassifier(
+            n_estimators=int(n_estimators),
+            random_state=self.random_state,
+            n_jobs=-1,
+            class_weight="balanced",
         )
-        
-        # 擬合選擇器
-        selector.fit(X, y)
-        
-        # 獲取選擇的特徵
-        selected_features = X.columns[selector.get_support()].tolist()
-        
-        print(f"SelectFromModel 選擇完成:")
-        print(f"  選擇了 {len(selected_features)} 個特徵")
-        print(f"  閾值: {threshold}")
-        
-        # 保存結果
-        self.selected_features = selected_features
-        
-        return selected_features, selector
-    
-    def select_top_features(self, df, target_col, n_features=20, method='ensemble'):
-        """
-        綜合特徵選擇方法
-        
-        參數:
-        df: pandas DataFrame
-        target_col: 目標變量列名
-        n_features: 要選擇的特徵數量
-        method: 選擇方法 ('ensemble', 'correlation', 'mi', 'importance')
-        
-        返回:
-        選擇的特徵列表
-        """
-        X = df.drop(target_col, axis=1)
-        y = df[target_col]
-        
-        if method == 'ensemble':
-            # 使用集成方法：結合多種評分
-            correlation_scores = self.correlation_analysis(df, target_col)
-            mi_scores = self.mutual_information(df, target_col)
-            importance_scores = self.feature_importance(X, y)
-            
-            # 標準化分數
-            correlation_norm = self._normalize_scores(correlation_scores)
-            mi_norm = self._normalize_scores(mi_scores)
-            importance_norm = self._normalize_scores(importance_scores)
-            
-            # 計算綜合分數
-            ensemble_scores = (correlation_norm + mi_norm + importance_norm) / 3
-            ensemble_scores = ensemble_scores.sort_values(ascending=False)
-            
-            # 選擇 top n 特徵
-            selected_features = ensemble_scores.head(n_features).index.tolist()
-            
-            print(f"集成特徵選擇完成:")
-            print(f"  綜合了 3 種評分方法")
-            print(f"  選擇了 {len(selected_features)} 個特徵")
-            
-            self.feature_scores['ensemble'] = ensemble_scores
-            
-        elif method == 'correlation':
-            correlation_scores = self.correlation_analysis(df, target_col)
-            selected_features = correlation_scores.head(n_features).index.tolist()
-            
-        elif method == 'mi':
-            mi_scores = self.mutual_information(df, target_col)
-            selected_features = mi_scores.head(n_features).index.tolist()
-            
-        elif method == 'importance':
-            importance_scores = self.feature_importance(X, y)
-            selected_features = importance_scores.head(n_features).index.tolist()
-            
-        else:
-            raise ValueError(f"不支持的選擇方法: {method}")
-        
-        self.selected_features = selected_features
-        return selected_features
-    
-    def _normalize_scores(self, scores):
-        """標準化分數到 0-1 範圍"""
-        if len(scores) == 0:
-            return scores
-        
-        min_score = scores.min()
-        max_score = scores.max()
-        
-        if max_score == min_score:
-            return pd.Series(0.5, index=scores.index)
-        
-        normalized = (scores - min_score) / (max_score - min_score)
-        return normalized
-    
-    def get_feature_ranking(self, method='ensemble'):
-        """
-        獲取特徵排名
-        
-        參數:
-        method: 排名方法
-        
-        返回:
-        特徵排名 DataFrame
-        """
-        if method not in self.feature_scores:
-            raise ValueError(f"沒有 {method} 的評分數據")
-        
-        scores = self.feature_scores[method]
-        ranking = pd.DataFrame({
-            'feature': scores.index,
-            'score': scores.values,
-            'rank': range(1, len(scores) + 1)
-        })
-        
-        return ranking
-    
-    def plot_feature_scores(self, method='ensemble', top_n=20):
-        """
-        繪製特徵分數圖 (需要在 Notebook 中調用)
-        
-        參數:
-        method: 評分方法
-        top_n: 顯示前 N 個特徵
-        """
-        import matplotlib.pyplot as plt
-        
-        if method not in self.feature_scores:
-            raise ValueError(f"沒有 {method} 的評分數據")
-        
-        scores = self.feature_scores[method]
-        top_scores = scores.head(top_n)
-        
-        plt.figure(figsize=(12, 8))
-        bars = plt.barh(range(len(top_scores)), top_scores.values)
-        plt.yticks(range(len(top_scores)), top_scores.index)
-        plt.xlabel('特徵分數')
-        plt.title(f'Top {top_n} 特徵 - {method}')
-        plt.gca().invert_yaxis()  # 最高分在頂部
-        
-        # 添加數值標籤
-        for i, (bar, score) in enumerate(zip(bars, top_scores.values)):
-            plt.text(score, i, f'{score:.4f}', va='center')
-        
-        plt.tight_layout()
-        plt.show()
-    
-    def get_selection_summary(self):
-        """
-        獲取特徵選擇摘要
-        
-        返回:
-        選擇摘要字典
-        """
-        summary = {
-            'selected_features': self.selected_features,
-            'num_selected': len(self.selected_features),
-            'available_scores': list(self.feature_scores.keys())
-        }
-        
-        return summary
+        clf.fit(Xn, yn)
 
+        imp = np.asarray(getattr(clf, "feature_importances_", np.zeros(len(names))), dtype=float)
+        scores = {c: float(v) for c, v in zip(names, imp)}
+        self.method_scores["rf_importance"] = scores
+        return _as_series(scores)
 
-def main():
-    """主函數 - 用於測試"""
-    print("特徵選擇模塊測試")
-    print("=" * 50)
-    
-    # 創建示例數據
-    np.random.seed(42)
-    n_samples = 100
-    n_features = 20
-    
-    # 創建有相關性的特徵
-    X = np.random.randn(n_samples, n_features)
-    
-    # 創建目標變量（與前5個特徵相關）
-    y = (X[:, 0] + X[:, 1] * 0.5 + X[:, 2] * 0.3 + 
-         X[:, 3] * 0.2 + X[:, 4] * 0.1 + np.random.randn(n_samples) * 0.1)
-    y = (y > y.mean()).astype(int)
-    
-    # 創建 DataFrame
-    feature_names = [f'feature_{i}' for i in range(n_features)]
-    df = pd.DataFrame(X, columns=feature_names)
-    df['target'] = y
-    
-    # 初始化特徵選擇器
-    selector = FeatureSelector()
-    
-    # 相關性分析
-    print("\n1. 相關性分析:")
-    correlation_scores = selector.correlation_analysis(df, 'target', threshold=0.1)
-    print(f"Top 5 相關特徵:")
-    print(correlation_scores.head(5))
-    
-    # 互信息評分
-    print("\n2. 互信息評分:")
-    mi_scores = selector.mutual_information(df, 'target', n_features=10)
-    print(f"Top 5 互信息特徵:")
-    print(mi_scores.head(5))
-    
-    # 特徵重要性
-    print("\n3. 特徵重要性:")
-    X_data = df.drop('target', axis=1)
-    y_data = df['target']
-    importance_scores = selector.feature_importance(X_data, y_data, n_features=10)
-    print(f"Top 5 重要性特徵:")
-    print(importance_scores.head(5))
-    
-    # 集成選擇
-    print("\n4. 集成特徵選擇:")
-    selected_features = selector.select_top_features(
-        df, 'target', n_features=10, method='ensemble'
-    )
-    print(f"選擇的特徵: {selected_features}")
-    
-    # 顯示摘要
-    summary = selector.get_selection_summary()
-    print(f"\n特徵選擇摘要:")
-    print(f"  選擇的特徵數量: {summary['num_selected']}")
-    print(f"  可用的評分方法: {summary['available_scores']}")
+    def ensemble_scores(
+        self,
+        df: pd.DataFrame,
+        target_col: str = "Class",
+        methods: Sequence[str] = ("correlation", "mutual_info", "rfe", "rf_importance"),
+        weights: Optional[Dict[str, float]] = None,
+        n_features_for_rfe: int = 20,
+        n_estimators_for_rf: int = 200,
+    ) -> Dict[str, float]:
+        X, _, cols = _numeric_xy_from_df(df, target_col)
+        if not cols:
+            self.feature_scores = {}
+            return {}
 
+        weights = weights or {}
+        pooled = {c: 0.0 for c in cols}
+        wsum = 0.0
 
-if __name__ == "__main__":
-    main()
+        for m in methods:
+            m = m.strip().lower()
+            if m == "correlation":
+                raw = _to_dict(self.correlation_analysis(df, target_col))
+            elif m == "mutual_info":
+                raw = _to_dict(self.mutual_information(df, target_col))
+            elif m == "rfe":
+                raw = _to_dict(self.recursive_feature_elimination(df, target_col, n_features=n_features_for_rfe))
+            elif m in {"rf", "rf_importance", "feature_importance"}:
+                raw = _to_dict(self.feature_importance(df, target_col=target_col, n_estimators=n_estimators_for_rf))
+            else:
+                continue
+
+            norm = _minmax(raw)
+            w = float(weights.get(m, 1.0))
+            wsum += w
+            for c in cols:
+                pooled[c] += w * float(norm.get(c, 0.0))
+
+        if wsum <= 0:
+            self.feature_scores = {c: 0.0 for c in cols}
+            return self.feature_scores
+
+        self.feature_scores = {c: float(v / wsum) for c, v in pooled.items()}
+        return self.feature_scores
+
+    def select_top_features(
+        self,
+        df: pd.DataFrame,
+        target_col: str = "Class",
+        n_features: int = 20,
+        methods: Sequence[str] = ("correlation", "mutual_info", "rfe", "rf_importance"),
+        weights: Optional[Dict[str, float]] = None,
+    ) -> List[str]:
+        scores = self.ensemble_scores(
+            df,
+            target_col=target_col,
+            methods=methods,
+            weights=weights,
+            n_features_for_rfe=max(5, min(int(n_features), 50)),
+            n_estimators_for_rf=200,
+        )
+
+        cols = [c for c in df.columns if c != target_col]
+        k = max(1, min(int(n_features), len(cols)))
+
+        ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+        picked = [c for c, _ in ranked if c in cols][:k] or cols[:k]
+
+        self.selected_features = picked
+        return picked
+
+    def summary(self, method: str = "ensemble") -> SelectionSummary:
+        return SelectionSummary(method=method, n_selected=len(self.selected_features), selected_features=list(self.selected_features))

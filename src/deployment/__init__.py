@@ -1,3 +1,6 @@
-"""
-Deployment module for Phase 4 - FastAPI app and model loading.
-"""
+from __future__ import annotations
+
+from .api import app
+from .model_loader import ModelLoader, get_model_loader
+
+__all__ = ["app", "ModelLoader", "get_model_loader"]

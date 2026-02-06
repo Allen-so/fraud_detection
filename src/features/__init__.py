@@ -1,13 +1,6 @@
-"""
-特徵工程模塊
+"""Feature engineering package."""
 
-此模塊包含特徵選擇和特徵提取功能。
-"""
-
-from .selection import FeatureSelector
 from .extraction import FeatureExtractor
+from .selection import FeatureSelector
 
-__all__ = [
-    "FeatureSelector",
-    "FeatureExtractor"
-]
+__all__ = ["FeatureExtractor", "FeatureSelector"]

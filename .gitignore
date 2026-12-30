@@ -1,61 +1,13 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-*.egg-info/
-build/
-dist/
-.eggs/
-wheels/
-
-# Environments
 .venv/
-venv/
-env/
-ENV/
-.env
-.env.*
-
-# Notebooks
-.ipynb_checkpoints/
-
-# IDE / Editor
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# OS
+__pycache__/
+*.pyc
+data/*
+!data/README.md
+artifacts/*
+!artifacts/.gitkeep
+uploads/
+Design Previews/
 .DS_Store
-Thumbs.db
 
-# Test / Type / Lint caches
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.coverage
-htmlcov/
-
-# Project outputs
-artifacts/
-notebook_outputs/
-data/processed/
-
-# Binary data / models (safety net)
-*.h5
-*.pkl
-*.pickle
-*.npy
-*.npz
-
-# Keep raw dataset
-!data/raw/fraud_data.csv
-
-# Reports / verification outputs
-REPORT.html
-REPORT_assets/
-_verify_artifacts/
-_verify_output/
-data/raw/*.predictions.csv
+# Local walkthrough video and subtitle deliverables
+Video/

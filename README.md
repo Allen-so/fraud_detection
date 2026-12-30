@@ -5,7 +5,9 @@ Import and audit data, configure a transparent ML pipeline, compare four classif
 
 ## Project introduction
 
-<!-- DEMONSTRATION_VIDEO -->
+
+https://github.com/user-attachments/assets/30b3976d-4668-41ce-8dc8-06a28f6dbc1f
+
 
 Actual English walkthrough · Data Lab · Pipeline Studio · Model Evaluation · Investigation.
 
